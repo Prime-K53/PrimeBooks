@@ -75,6 +75,7 @@ export const VIEW_REQUIRED_PERMISSION: Record<string, string | null> = {
   'leave-management': 'payroll:read',
   health: 'admin:read',
   'system-admin': 'admin:write',
+  'subscription-billing': null,
   'ai-agent': 'ai:read',
   'access-control': 'users:manage',
   settings: 'companies:settings:write',

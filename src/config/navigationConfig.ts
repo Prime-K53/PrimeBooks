@@ -879,6 +879,15 @@ export const BUSINESS_HUBS: BusinessHubDefinition[] = [
         aliases: ['admin', 'system', 'subscription'],
       },
       {
+        id: 'subscription-billing',
+        hubId: 'hub-administration',
+        label: 'Subscription & Billing',
+        description: 'View your active plan, resource usage, invoices, and payment status.',
+        icon: CreditCard,
+        routeViewId: 'subscription-billing',
+        aliases: ['subscription', 'billing', 'plan', 'invoices', 'renewal', 'upgrade'],
+      },
+      {
         id: 'ai-agent',
         hubId: 'hub-administration',
         label: 'AI Assistant',

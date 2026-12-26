@@ -455,6 +455,18 @@ export function createUserRouter(db: ServerDatabase): Router {
           [targetUserId, auth.companyId]
         );
 
+        // Immediately revoke delegated billing authority if membership is deactivated.
+        if (!effectiveActive) {
+          await tx.query(
+            `UPDATE company_billing_admins
+                SET is_active = FALSE,
+                    revoked_at = COALESCE(revoked_at, NOW()),
+                    revoked_by = COALESCE(revoked_by, $3)
+              WHERE company_id = $1 AND user_id = $2 AND is_active = TRUE`,
+            [auth.companyId, targetUserId, auth.userId]
+          );
+        }
+
         await writeAuditLog(tx, {
           companyId: auth.companyId,
           actorUserId: auth.userId,
@@ -539,6 +551,16 @@ export function createUserRouter(db: ServerDatabase): Router {
               SET revoked_at = NOW(), revoke_reason = 'membership_revoked'
             WHERE user_id = $1 AND active_company_id = $2 AND revoked_at IS NULL`,
           [targetUserId, auth.companyId]
+        );
+
+        // Immediately revoke delegated billing authority when membership is revoked.
+        await tx.query(
+          `UPDATE company_billing_admins
+              SET is_active = FALSE,
+                  revoked_at = COALESCE(revoked_at, NOW()),
+                  revoked_by = COALESCE(revoked_by, $3)
+            WHERE company_id = $1 AND user_id = $2 AND is_active = TRUE`,
+          [auth.companyId, targetUserId, auth.userId]
         );
 
         await writeAuditLog(tx, {

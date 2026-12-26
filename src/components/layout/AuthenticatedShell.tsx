@@ -21,6 +21,7 @@ import { MobileBottomNav } from './MobileBottomNav';
 import { MobileNavigationOverlay } from './MobileNavigationOverlay';
 import { WorkspaceHubView } from '../views/WorkspaceHubView';
 import { PageTransition } from '../animation';
+import { SubscriptionEnforcementBanner } from '../subscription/SubscriptionEnforcementBanner';
 
 import {
   AccessControlView,
@@ -82,6 +83,7 @@ import {
   SettingsView,
   SmartOperationsView,
   SubscriptionManager,
+  TenantBillingPage,
   TaxCodesView,
   TaxFormsView,
   TranscriptionRedesignView,
@@ -702,6 +704,8 @@ const AppContent: React.FC = () => {
         return <HealthDashboard />;
       case 'system-admin':
         return <SubscriptionManager />;
+      case 'subscription-billing':
+        return <TenantBillingPage />;
       case 'delivery-notes':
         return <DeliveryNotesView />;
       case 'sales-orders':
@@ -757,6 +761,11 @@ const AppContent: React.FC = () => {
           {isViewPending && (
             <div className="view-transition-progress no-print" aria-hidden="true" />
           )}
+          <SubscriptionEnforcementBanner
+            companyId={activeCompany?.id ?? null}
+            currentView={currentView}
+            onOpenBilling={() => setCurrentView('subscription-billing')}
+          />
           {!isOnline && (
             <div
               role="status"

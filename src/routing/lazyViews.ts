@@ -131,6 +131,9 @@ export const HealthDashboard = lazyWithRetry(() =>
 export const SubscriptionManager = lazyWithRetry(() =>
   import('../components/admin/SubscriptionManager').then(m => ({ default: m.SubscriptionManager }))
 );
+export const TenantBillingPage = lazyWithRetry(() =>
+  import('../components/subscription/TenantBillingPage').then(m => ({ default: m.TenantBillingPage }))
+);
 export const VehicleManagement = lazyWithRetry(() =>
   import('../components/delivery/VehicleManagement').then(m => ({ default: m.VehicleManagement }))
 );
@@ -283,6 +286,7 @@ const VIEW_PRELOAD_MAP: Record<string, Array<PreloadableComponent<any>>> = {
   'customer-intelligence': [CustomerIntelligenceDashboard],
   health: [HealthDashboard],
   'system-admin': [SubscriptionManager],
+  'subscription-billing': [TenantBillingPage],
   'delivery-notes': [DeliveryNotesView],
   'sales-orders': [SalesOrdersView],
   'work-orders': [WorkOrdersView],

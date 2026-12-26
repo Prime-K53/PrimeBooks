@@ -14,9 +14,11 @@ import type { ServerDatabase } from '../db.ts';
 import { AccountingError } from './accountingEngine.ts';
 import {
   type AccountClassification,
+  type BillingCycle,
   type PlanAllowances,
   type SubscriptionStatus,
   deriveEffectiveSubscriptionStatus,
+  evaluatePlanTransitionEligibility,
   isBillingAdmin,
   isPlatformAdmin,
   isSubscriptionOwner,
@@ -169,23 +171,35 @@ export async function resolveCompanyEntitlements(
 
   const subRes = await tx.query<any>(
     `SELECT s.*,
+            sp.id AS plan_row_id,
             sp.slug AS plan_slug,
             sp.display_name AS plan_display_name,
             sp.name AS plan_name,
             sp.features AS plan_features,
             sp.allowances AS plan_allowances,
             sp.max_users AS plan_max_users,
+            sp.sort_order AS plan_sort_order,
+            sp.monthly_price AS plan_monthly_price,
+            sp.annual_price AS plan_annual_price,
+            sp.is_active AS plan_is_active,
+            sp.is_quote_only AS plan_is_quote_only,
             tp.slug AS preview_slug,
             tp.display_name AS preview_display_name,
             tp.features AS preview_features,
             tp.allowances AS preview_allowances,
             tp.max_users AS preview_max_users,
+            dp.id AS pending_row_id,
             dp.slug AS pending_slug,
             dp.display_name AS pending_display_name,
             dp.name AS pending_name,
             dp.features AS pending_features,
             dp.allowances AS pending_allowances,
-            dp.max_users AS pending_max_users
+            dp.max_users AS pending_max_users,
+            dp.sort_order AS pending_sort_order,
+            dp.monthly_price AS pending_monthly_price,
+            dp.annual_price AS pending_annual_price,
+            dp.is_active AS pending_is_active,
+            dp.is_quote_only AS pending_is_quote_only
        FROM subscriptions s
        JOIN subscription_plans sp ON sp.id = s.plan_id
        LEFT JOIN subscription_plans tp ON tp.id = s.trial_preview_plan_id
@@ -249,14 +263,45 @@ export async function resolveCompanyEntitlements(
   );
 
   // Apply scheduled downgrade immediately once pending_change_effective_at is reached,
-  // even before the background scheduler persists the transition.
+  // even before the background scheduler persists the transition — ONLY if it passes
+  // centralized eligibility revalidation (blocks unpaid elevations, quote-only & inactive plans).
   const pendingEffectiveMs = s.pending_change_effective_at
     ? new Date(s.pending_change_effective_at).getTime()
     : NaN;
-  const applyPendingDowngrade =
+  const pendingDue =
+    s.status !== 'suspended' &&
+    s.status !== 'cancelled' &&
     Boolean(s.pending_slug) &&
     Number.isFinite(pendingEffectiveMs) &&
     now.getTime() >= pendingEffectiveMs;
+  const applyPendingDowngrade =
+    pendingDue &&
+    evaluatePlanTransitionEligibility({
+      action: 'scheduled_downgrade_apply',
+      currentPlan: {
+        id: Number(s.plan_row_id ?? s.plan_id),
+        slug: String(s.plan_slug),
+        sortOrder: Number(s.plan_sort_order ?? 0),
+        monthlyPrice: String(s.plan_monthly_price ?? '0.00'),
+        annualPrice: String(s.plan_annual_price ?? '0.00'),
+        isActive: Boolean(s.plan_is_active ?? true),
+        isQuoteOnly: Boolean(s.plan_is_quote_only ?? false),
+        features: isPlainObject(s.plan_features) ? s.plan_features : {},
+      },
+      targetPlan: {
+        id: Number(s.pending_row_id ?? s.pending_plan_id),
+        slug: String(s.pending_slug),
+        sortOrder: Number(s.pending_sort_order ?? 0),
+        monthlyPrice: String(s.pending_monthly_price ?? '0.00'),
+        annualPrice: String(s.pending_annual_price ?? '0.00'),
+        isActive: Boolean(s.pending_is_active ?? false),
+        isQuoteOnly: Boolean(s.pending_is_quote_only ?? false),
+        features: isPlainObject(s.pending_features) ? s.pending_features : {},
+      },
+      currentBillingCycle: (s.billing_cycle || 'monthly') as BillingCycle,
+      targetBillingCycle: (s.pending_billing_cycle || s.billing_cycle || 'monthly') as BillingCycle,
+      isPlatformAdmin: false,
+    }).allowed;
 
   const usePreview = !applyPendingDowngrade && s.status === 'trial' && Boolean(s.preview_slug);
   const planSlug = String(
@@ -296,8 +341,17 @@ export async function resolveCompanyEntitlements(
     if (v === true) features.add(k);
   }
 
-  const customAllowances = (isPlainObject(s.custom_allowances) ? s.custom_allowances : {}) as PlanAllowances;
-  const allowances = mergeAllowances(rawAllowances, customAllowances, Number(s.extra_seats ?? 0));
+  const overrideExpiresMs = s.admin_override_expires_at
+    ? new Date(s.admin_override_expires_at).getTime()
+    : NaN;
+  const overrideExpired =
+    Number.isFinite(overrideExpiresMs) && overrideExpiresMs <= now.getTime();
+  const customAllowances =
+    !overrideExpired && isPlainObject(s.custom_allowances)
+      ? (s.custom_allowances as PlanAllowances)
+      : ({} as PlanAllowances);
+  const effectiveExtraSeats = overrideExpired ? 0 : Number(s.extra_seats ?? 0);
+  const allowances = mergeAllowances(rawAllowances, customAllowances, effectiveExtraSeats);
 
   const addonsRes = await tx.query<any>(
     `SELECT csa.quantity, sa.slug, sa.granted_entitlements, sa.allowance_delta

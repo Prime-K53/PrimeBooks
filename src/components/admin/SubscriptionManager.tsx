@@ -1,27 +1,65 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CreditCard, Plug, RefreshCw, Server, Cog } from 'lucide-react';
+import { CreditCard, Plug, RefreshCw, Server, Cog, ShieldCheck } from 'lucide-react';
 import { adminApi } from '../../services/v2Api';
 import { useAccounting } from '../../context/AccountingContext';
+import { parseWorkspaceLocation } from '../../routing/workspaceRoutes';
+import {
+  consumePendingViewTabTarget,
+  OPEN_VIEW_TAB_EVENT,
+  type ViewTabTarget,
+} from '../../services/recordNavigation';
 import { Button, PageHeader, PageShell, Tabs } from '../common/ui';
 import { IntegrationManager } from './IntegrationManager';
 import { ReleaseManager } from './ReleaseManager';
 import { SubscriptionOverviewPanel } from './SubscriptionOverviewPanel';
+import { PlatformSubscriptionsDashboard } from './platform/PlatformSubscriptionsDashboard';
 
-type Tab = 'integrations' | 'billing' | 'releases';
+type Tab = 'integrations' | 'platform-subscriptions' | 'billing' | 'releases';
+
+const VALID_TABS: ReadonlySet<Tab> = new Set([
+  'integrations',
+  'platform-subscriptions',
+  'billing',
+  'releases',
+]);
+
+function resolveTab(raw: string | undefined): Tab | null {
+  if (!raw) return null;
+  return VALID_TABS.has(raw as Tab) ? (raw as Tab) : null;
+}
 
 /**
  * WS-9 — system administration.
  *
- * Groups integrations + secret rotation, subscription/billing state and release
- * history. There is deliberately no HTTP restore or rollback here: restore is
- * an audited operator runbook procedure (docs/runbooks/restore.md,
- * docs/runbooks/deploy.md), not a button.
+ * Groups integrations + secret rotation, platform subscription administration,
+ * tenant subscription/billing state and release history. There is deliberately
+ * no HTTP restore or rollback here: restore is an audited operator runbook
+ * procedure (docs/runbooks/restore.md, docs/runbooks/deploy.md), not a button.
  */
 export const SubscriptionManager: React.FC = () => {
   const { openSettingsDestination } = useAccounting();
-  const [tab, setTab] = useState<Tab>('integrations');
+  const [tab, setTab] = useState<Tab>(() => {
+    const pending = resolveTab(consumePendingViewTabTarget('system-admin')?.tab);
+    if (pending) return pending;
+    if (typeof window !== 'undefined') {
+      const fromUrl = resolveTab(parseWorkspaceLocation(window.location)?.query?.tab);
+      if (fromUrl) return fromUrl;
+    }
+    return 'integrations';
+  });
   const [backup, setBackup] = useState<any>(null);
   const [readiness, setReadiness] = useState<any>(null);
+
+  useEffect(() => {
+    const onOpenViewTab = (ev: Event) => {
+      const detail = (ev as CustomEvent<ViewTabTarget>).detail;
+      if (detail?.view !== 'system-admin') return;
+      const next = resolveTab(detail.tab);
+      if (next) setTab(next);
+    };
+    window.addEventListener(OPEN_VIEW_TAB_EVENT, onOpenViewTab);
+    return () => window.removeEventListener(OPEN_VIEW_TAB_EVENT, onOpenViewTab);
+  }, []);
 
   const loadOps = useCallback(async () => {
     try {
@@ -74,12 +112,18 @@ export const SubscriptionManager: React.FC = () => {
         onChange={setTab}
         tabs={[
           { id: 'integrations', label: 'Integrations', icon: <Plug className="h-3.5 w-3.5" strokeWidth={1.75} /> },
+          {
+            id: 'platform-subscriptions',
+            label: 'Platform Subscriptions',
+            icon: <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.75} />,
+          },
           { id: 'billing', label: 'Billing', icon: <CreditCard className="h-3.5 w-3.5" strokeWidth={1.75} /> },
           { id: 'releases', label: 'Releases & Audit', icon: <Server className="h-3.5 w-3.5" strokeWidth={1.75} /> },
         ]}
       />
 
       {tab === 'integrations' && <IntegrationManager />}
+      {tab === 'platform-subscriptions' && <PlatformSubscriptionsDashboard />}
       {tab === 'billing' && <SubscriptionOverviewPanel />}
       {tab === 'releases' && (
         <div className="space-y-4">

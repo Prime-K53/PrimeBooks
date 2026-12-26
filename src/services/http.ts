@@ -10,6 +10,26 @@
 /** Fired on the window when the server rejects a request because the session is gone. */
 export const SESSION_EXPIRED_EVENT = 'pms:session-expired';
 
+/** Fired on the window when the server enforces a subscription read-only, entitlement, or limit 403. */
+export const SUBSCRIPTION_NOTICE_EVENT = 'pms:subscription-notice';
+
+export interface SubscriptionNoticeDetail {
+  code: string;
+  message: string;
+  status: number;
+}
+
+const SUBSCRIPTION_NOTICE_CODES = new Set([
+  'SUBSCRIPTION_READ_ONLY',
+  'ENTITLEMENT_REQUIRED',
+  'SEAT_LIMIT_REACHED',
+  'PRESS_LIMIT_REACHED',
+  'POS_SHIFT_LIMIT_REACHED',
+  'VEHICLE_LIMIT_REACHED',
+  'WAREHOUSE_LIMIT_REACHED',
+  'STORAGE_LIMIT_EXCEEDED',
+]);
+
 import {
   formatOfflineMutationMessage,
   getMutationScopeFromUrl,
@@ -76,6 +96,11 @@ function offlineErrorFor(url: string, code: 'OFFLINE_ONLINE_ONLY' | 'NETWORK_OFF
 function notifySessionExpired(): void {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT));
+}
+
+function notifySubscriptionNotice(detail: SubscriptionNoticeDetail): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<SubscriptionNoticeDetail>(SUBSCRIPTION_NOTICE_EVENT, { detail }));
 }
 
 // ─── Session & CSRF (strictly in-memory; never written to Web Storage) ────────
@@ -257,7 +282,11 @@ export async function requestJson<T>(url: string, init: RequestInit = {}): Promi
       (res.status === 401
         ? 'Your session has expired. Please sign in again.'
         : `Request failed (${res.status})`);
-    throw new ApiError(message, res.status, body);
+    const code = typeof body?.code === 'string' ? body.code : undefined;
+    if (res.status === 403 && code && SUBSCRIPTION_NOTICE_CODES.has(code)) {
+      notifySubscriptionNotice({ code, message, status: res.status });
+    }
+    throw new ApiError(message, res.status, body, code);
   }
 
   return body as T;
