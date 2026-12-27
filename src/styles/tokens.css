@@ -57,7 +57,7 @@
   --color-ink-600: #146b60;
 
   /* Elevation */
-  --shadow-card: 0 1px 2px rgb(11 62 57 / 0.05), 0 8px 22px -14px rgb(11 62 57 / 0.14);
+  --shadow-card: 0 1px 2px rgb(16 40 37 / 0.04), 0 4px 16px -6px rgb(16 40 37 / 0.08);
   --shadow-card-hover: 0 4px 10px rgb(11 62 57 / 0.08), 0 14px 32px -16px rgb(11 62 57 / 0.22);
   --shadow-glass: 0 8px 32px rgba(31, 38, 135, 0.06), 0 1px 2px rgba(15, 84, 76, 0.04);
   --shadow-pop: 0 24px 56px -18px rgba(8, 46, 42, 0.36), 0 8px 20px -8px rgba(8, 46, 42, 0.20);
@@ -72,17 +72,17 @@
    Light matches PrimeERPsystem warm linen/paper; dark preserves teal identity.
    --------------------------------------------------------------------------- */
 :root {
-  --color-canvas: #F3F0EC;
-  --color-surface: #FEFDFB;
-  --color-surface-subtle: #F6F3EF;
-  --color-surface-inset: #f6f1e7;
+  --color-canvas: #f5f7f7;
+  --color-surface: #ffffff;
+  --color-surface-subtle: #f8faf9;
+  --color-surface-inset: #f0f4f3;
   --color-surface-glass: rgba(255, 255, 255, 0.72);
-  --color-surface-glass-border: rgba(228, 221, 209, 0.85);
+  --color-surface-glass-border: rgba(228, 233, 232, 0.85);
   --color-canvas-ambient:
     radial-gradient(ellipse 80% 60% at 10% 15%, rgba(31, 133, 119, 0.06), transparent 60%),
     radial-gradient(ellipse 60% 70% at 90% 80%, rgba(217, 154, 63, 0.055), transparent 60%);
-  --color-line: #e4ddd1;
-  --color-line-strong: #d4cdc2;
+  --color-line: #e4e9e8;
+  --color-line-strong: #cfd8d6;
   --color-fg: #23282A;
   --color-fg-heading: #0b3e39;
   --color-fg-muted: #475569;
