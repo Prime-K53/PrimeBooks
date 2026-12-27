@@ -1,6 +1,7 @@
 import React, { Suspense, useEffect, useMemo } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronRight, Home, Info, Loader2, RefreshCw, WifiOff, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { EntitlementsProvider } from '../../context/EntitlementsContext';
 import { AccountingProvider, useAccounting } from '../../context/AccountingContext';
 import { canAccessView, VIEW_REQUIRED_PERMISSION } from '../../config/viewPermissions';
 import { isHubViewId, resolveHubForView } from '../../config/navigationConfig';
@@ -960,9 +961,11 @@ export const AuthenticatedShell: React.FC = () => {
   const { activeCompany, authenticated } = useAuth();
   useRealtimeSync(activeCompany?.id ?? null, Boolean(authenticated && activeCompany?.id));
   return (
-    <AccountingProvider key={activeCompany?.id ?? 'no-company'}>
-      <AppContent />
-    </AccountingProvider>
+    <EntitlementsProvider key={activeCompany?.id ?? 'no-company'} companyId={activeCompany?.id ?? null}>
+      <AccountingProvider>
+        <AppContent />
+      </AccountingProvider>
+    </EntitlementsProvider>
   );
 };
 

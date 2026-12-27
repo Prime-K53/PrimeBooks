@@ -116,7 +116,6 @@ export const PlatformPlansSection: React.FC<PlatformPlansSectionProps> = ({
 }) => {
   const [entitlements, setEntitlements] = useState<PlatformEntitlementItem[]>([]);
   const [entitlementsError, setEntitlementsError] = useState<string | null>(null);
-  const [banner, setBanner] = useState<string | null>(null);
 
   const [detailPlanId, setDetailPlanId] = useState<number | null>(null);
   const [detailData, setDetailData] = useState<{
@@ -189,6 +188,17 @@ export const PlatformPlansSection: React.FC<PlatformPlansSectionProps> = ({
   };
 
   const expectedAnnual = computeExpectedAnnualPrice(form.monthlyPrice);
+
+  const unpricedActivePlans = useMemo(
+    () =>
+      plans.filter(
+        p =>
+          p.isActive &&
+          !p.isQuoteOnly &&
+          (Number(p.monthlyPrice) <= 0 || Number(p.annualPrice) <= 0 || Number.isNaN(Number(p.monthlyPrice)) || Number.isNaN(Number(p.annualPrice)))
+      ),
+    [plans]
+  );
 
   const impactsActiveSubscribers = useMemo(() => {
     if (editorMode !== 'edit' || !editingPlan || (editingPlan.activeSubscriberCount ?? 0) === 0) {
@@ -293,7 +303,6 @@ export const PlatformPlansSection: React.FC<PlatformPlansSectionProps> = ({
           features: form.features,
         });
         const msg = `Plan '${res.plan.displayName}' created.`;
-        setBanner(msg);
         setEditorMode(null);
         onPlanMutated(msg);
       } else if (editorMode === 'edit' && editingPlan) {
@@ -314,7 +323,6 @@ export const PlatformPlansSection: React.FC<PlatformPlansSectionProps> = ({
           ...(form.reason.trim() ? { reason: form.reason.trim() } : {}),
         });
         const msg = `Plan '${res.plan.displayName}' updated${res.appliedToExistingSubscribers ? ` (applied immediately to ${res.activeSubscriberCount} existing subscriber(s))` : ''}.`;
-        setBanner(msg);
         setEditorMode(null);
         onPlanMutated(msg);
       }
@@ -347,7 +355,6 @@ export const PlatformPlansSection: React.FC<PlatformPlansSectionProps> = ({
         ? await platformSubscriptionsApi.activatePlan(togglePlan.plan.id, reason)
         : await platformSubscriptionsApi.deactivatePlan(togglePlan.plan.id, reason);
       const msg = `Plan '${res.plan.displayName}' is now ${res.plan.isActive ? 'active' : 'inactive'}.`;
-      setBanner(msg);
       setTogglePlan(null);
       setToggleReason('');
       setToggleConfirmed(false);
@@ -370,9 +377,28 @@ export const PlatformPlansSection: React.FC<PlatformPlansSectionProps> = ({
         </div>
       </InlineAlert>
 
-      {banner && (
-        <InlineAlert tone="success" onDismiss={() => setBanner(null)}>
-          {banner}
+      {unpricedActivePlans.length > 0 && (
+        <InlineAlert tone="warning">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="text-caption">
+              <strong>Launch pricing readiness:</strong>{' '}
+              {unpricedActivePlans.length} active standard plan
+              {unpricedActivePlans.length === 1 ? '' : 's'} still use placeholder (0.00) pricing:{' '}
+              <strong>{unpricedActivePlans.map(p => p.displayName).join(', ')}</strong>. Set explicit commercial prices before launching paid billing.
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {unpricedActivePlans.map(p => (
+                <Button
+                  key={p.id}
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => openEdit(p)}
+                >
+                  Configure {p.displayName} pricing
+                </Button>
+              ))}
+            </div>
+          </div>
         </InlineAlert>
       )}
 
@@ -438,6 +464,10 @@ export const PlatformPlansSection: React.FC<PlatformPlansSectionProps> = ({
                 <tbody>
                   {plans.map(plan => {
                     const enabledCount = Object.values(plan.features || {}).filter(Boolean).length;
+                    const needsPricing =
+                      plan.isActive &&
+                      !plan.isQuoteOnly &&
+                      (Number(plan.monthlyPrice) <= 0 || Number(plan.annualPrice) <= 0 || Number.isNaN(Number(plan.monthlyPrice)) || Number.isNaN(Number(plan.annualPrice)));
                     return (
                       <tr key={plan.id}>
                         <td>
@@ -454,6 +484,11 @@ export const PlatformPlansSection: React.FC<PlatformPlansSectionProps> = ({
                             <StatusBadge tone={plan.isActive ? 'success' : 'neutral'} showIcon>
                               {plan.isActive ? 'Active' : 'Inactive'}
                             </StatusBadge>
+                            {needsPricing && (
+                              <StatusBadge tone="warning" showIcon>
+                                Pricing needed
+                              </StatusBadge>
+                            )}
                             <span className="text-2xs text-slate-500 dark:text-slate-400">
                               {plan.isPublic ? 'Public' : 'Hidden'}
                             </span>
@@ -475,7 +510,7 @@ export const PlatformPlansSection: React.FC<PlatformPlansSectionProps> = ({
                               Details
                             </Button>
                             <Button variant="secondary" size="sm" onClick={() => openEdit(plan)}>
-                              Edit
+                              {needsPricing ? 'Configure pricing' : 'Edit'}
                             </Button>
                             <Button
                               variant={plan.isActive ? 'danger' : 'secondary'}

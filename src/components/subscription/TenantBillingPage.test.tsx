@@ -5,9 +5,11 @@ import { SubscriptionEnforcementBanner } from './SubscriptionEnforcementBanner';
 import {
   classifyPlanOption,
   formatPlanPrice,
+  getInvoiceStatusMeta,
   getUsageTone,
   isPriceConfigured,
   moneyEqualStrict,
+  resolvePlanOption,
   validateEvidenceFile,
 } from './tenantSubscriptionHelpers';
 import { SUBSCRIPTION_NOTICE_EVENT } from '../../services/http';
@@ -680,9 +682,12 @@ describe('TenantBillingPage', () => {
     expect(screen.getByRole('button', { name: 'Pricing pending' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Custom quote required' })).toBeDisabled();
 
-    // Toggle annual cycle and back to monthly
-    fireEvent.click(screen.getByRole('button', { name: 'Annual' }));
-    expect(screen.getByText(/MWK 2,000\.00 \/ year/i)).toBeInTheDocument();
+    // Existing monthly subscriber: Annual cycle toggle is disabled with clear explanation
+    const annualBtn = screen.getByRole('button', { name: 'Annual' });
+    expect(annualBtn).toBeDisabled();
+    expect(
+      screen.getByText(/Switching from monthly to annual billing is not currently available/i)
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Monthly' }));
 
     // Trigger upgrade proration
@@ -748,7 +753,7 @@ describe('TenantBillingPage', () => {
       })
     );
     render(<TenantBillingPage />);
-    expect(await screen.findByText(/Subscription suspended\./i)).toBeInTheDocument();
+    expect((await screen.findAllByText(/Subscription suspended\./i)).length).toBeGreaterThanOrEqual(1);
     fireEvent.click(screen.getByRole('tab', { name: /Plans & Changes/i }));
     expect(await screen.findByText(/Plan changes unavailable while suspended/i)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Schedule downgrade' })).not.toBeInTheDocument();
@@ -941,5 +946,361 @@ describe('SubscriptionEnforcementBanner', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: /Subscription & Billing/i }));
     expect(onOpenBilling).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Phase 5A lifecycle consistency helpers & rejected invoice resubmission', () => {
+  it('maps rejected invoice status to danger badge and blocks non-higher-priced upgrade_proration', () => {
+    expect(getInvoiceStatusMeta('rejected')).toEqual({
+      label: 'Payment rejected',
+      tone: 'danger',
+    });
+
+    const higherOrderSamePrice: TenantPublicPlan = {
+      ...PLANS[1],
+      id: 99,
+      slug: 'lateral_test',
+      sortOrder: 5,
+      monthlyPrice: '100.00',
+      annualPrice: '1000.00',
+    };
+    const activeStarter = makeCurrent({
+      planSlug: 'starter_test',
+      planDisplayName: 'Starter Test',
+      allowances: PLANS[0].allowances,
+      features: ['core_accounting'],
+      subscription: {
+        ...makeCurrent().subscription!,
+        planId: PLANS[0].id,
+        planSlug: 'starter_test',
+        planDisplayName: 'Starter Test',
+      },
+    });
+    const decision = classifyPlanOption({
+      current: activeStarter,
+      currentPlan: PLANS[0],
+      targetPlan: higherOrderSamePrice,
+      targetCycle: 'monthly',
+    });
+    expect(decision.allowed).toBe(false);
+    expect(decision.kind).toBe('blocked');
+  });
+
+  it('includes rejected invoices in outstanding summary and offers Resubmit payment action', async () => {
+    const rejectedInv: TenantInvoiceRow = {
+      id: 77,
+      company_id: 42,
+      subscription_id: 1,
+      invoice_number: 'SUB-REJ-0077',
+      invoice_type: 'renewal',
+      plan_id: 1,
+      billing_cycle: 'monthly',
+      currency: 'MWK',
+      subtotal: '100.00',
+      proration_credit: '0.00',
+      total_amount: '100.00',
+      status: 'rejected',
+      period_start: null,
+      period_end: null,
+      due_at: '2027-02-01T00:00:00.000Z',
+      paid_at: null,
+      notes: null,
+      created_at: '2027-01-10T00:00:00.000Z',
+      updated_at: '2027-01-11T00:00:00.000Z',
+      plan_slug: 'starter_test',
+      plan_display_name: 'Starter Test',
+    };
+    const activeCurrent = makeCurrent({
+      planSlug: 'starter_test',
+      planDisplayName: 'Starter Test',
+      allowances: PLANS[0].allowances,
+      features: ['core_accounting'],
+      subscription: {
+        ...makeCurrent().subscription!,
+        planId: PLANS[0].id,
+        planSlug: 'starter_test',
+        planDisplayName: 'Starter Test',
+      },
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/subscriptions/current')) return jsonResponse(activeCurrent);
+      if (url.includes('/api/subscriptions/plans')) return jsonResponse({ currency: 'MWK', currencySymbol: 'K', plans: PLANS });
+      if (url.includes('/api/subscriptions/invoices')) return jsonResponse({ invoices: [rejectedInv] });
+      if (url.includes('/api/subscriptions/payments')) return jsonResponse({ payments: [] });
+      if (url.includes('/api/subscriptions/billing-admins')) return jsonResponse({ billingAdmins: [] });
+      if (url.includes('/api/subscriptions/audit')) return jsonResponse({ events: [] });
+      return jsonResponse({}, 404);
+    });
+
+    render(<TenantBillingPage />);
+    fireEvent.click(await screen.findByRole('tab', { name: /Invoices & payments/i }));
+    expect(await screen.findByText('Payment rejected')).toBeInTheDocument();
+    expect(screen.getByText(/1 rejected/i)).toBeInTheDocument();
+    const invRow = screen.getByText('SUB-REJ-0077').closest('tr')!;
+    expect(within(invRow).getByRole('button', { name: /Resubmit payment/i })).toBeInTheDocument();
+  });
+
+  it('disables monthly-to-annual switching for existing subscribers in helpers and billing workspace, while allowing annual on trial', async () => {
+    const activeMonthly = makeCurrent();
+    const blockedOpt = classifyPlanOption({
+      current: activeMonthly,
+      currentPlan: PLANS[1],
+      targetPlan: PLANS[1],
+      targetCycle: 'annual',
+    });
+    expect(blockedOpt.allowed).toBe(false);
+    expect(blockedOpt.kind).toBe('blocked');
+    expect(blockedOpt.reason).toMatch(/monthly to annual billing is not currently available/i);
+
+    const trialMonthly = makeCurrent({
+      status: 'trial',
+      trialEndsAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      currentPeriodEnd: null,
+      subscription: { ...makeCurrent().subscription!, status: 'trial', billingCycle: 'monthly' },
+    });
+    const trialAnnualOpt = classifyPlanOption({
+      current: trialMonthly,
+      currentPlan: PLANS[1],
+      targetPlan: PLANS[1],
+      targetCycle: 'annual',
+    });
+    expect(trialAnnualOpt.allowed).toBe(true);
+    expect(trialAnnualOpt.kind).toBe('new');
+
+    const annualOpenInv: TenantInvoiceRow = {
+      id: 88,
+      company_id: 42,
+      subscription_id: 101,
+      invoice_number: 'SUB-ANN-0088',
+      invoice_type: 'renewal',
+      plan_id: 2,
+      billing_cycle: 'annual',
+      currency: 'MWK',
+      subtotal: '2000.00',
+      proration_credit: '0.00',
+      total_amount: '2000.00',
+      status: 'open',
+      period_start: null,
+      period_end: null,
+      due_at: '2027-02-01T00:00:00.000Z',
+      paid_at: null,
+      notes: null,
+      created_at: '2027-01-10T00:00:00.000Z',
+      updated_at: '2027-01-11T00:00:00.000Z',
+      plan_slug: 'growth_test',
+      plan_display_name: 'Growth Test',
+    };
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/subscriptions/current')) return jsonResponse(activeMonthly);
+      if (url.includes('/api/subscriptions/plans')) return jsonResponse({ currency: 'MWK', currencySymbol: 'K', plans: PLANS });
+      if (url.includes('/api/subscriptions/invoices')) return jsonResponse({ invoices: [annualOpenInv] });
+      if (url.includes('/api/subscriptions/payments')) return jsonResponse({ payments: [] });
+      if (url.includes('/api/subscriptions/billing-admins')) return jsonResponse({ billingAdmins: [] });
+      if (url.includes('/api/subscriptions/audit')) return jsonResponse({ events: [] });
+      return jsonResponse({}, 404);
+    });
+
+    const { unmount } = render(<TenantBillingPage />);
+    fireEvent.click(await screen.findByRole('tab', { name: /Invoices & payments/i }));
+    expect(await screen.findByText('SUB-ANN-0088')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Submit payment/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/Monthly-to-annual disabled/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/monthly to annual billing is not currently available/i)).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: /Submit manual payment/i })).not.toBeInTheDocument();
+    unmount();
+
+    // Trial subscriber can still toggle Annual
+    fetchSpy.mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/subscriptions/current')) return jsonResponse(trialMonthly);
+      if (url.includes('/api/subscriptions/plans')) return jsonResponse({ currency: 'MWK', currencySymbol: 'K', plans: PLANS });
+      return jsonResponse({}, 404);
+    });
+    render(<TenantBillingPage />);
+    fireEvent.click(await screen.findByRole('tab', { name: /Plans & Changes/i }));
+    const trialAnnualBtn = await screen.findByRole('button', { name: 'Annual' });
+    expect(trialAnnualBtn).not.toBeDisabled();
+    fireEvent.click(trialAnnualBtn);
+    expect(screen.getByText(/MWK 2,000\.00 \/ year/i)).toBeInTheDocument();
+  });
+
+  it('prefers server planTransitions, blocks annual-to-monthly mid-term, requires higher sortOrder for upgrades, and allows cancelled/read_only new annual subscriptions', async () => {
+    // 1. Server planTransitions override client fallback
+    const serverDrivenCurrent = makeCurrent({
+      planTransitions: [
+        {
+          planId: 3,
+          planSlug: 'pro_unpriced',
+          billingCycle: 'monthly',
+          action: 'none',
+          label: 'Custom server block',
+          allowed: false,
+          requiresPayment: false,
+          effectiveTiming: 'Not eligible',
+          code: 'PREPAID_RENEWAL_UPGRADE_REQUIRES_REVIEW',
+          reason: 'Server says prepaid review required.',
+        },
+      ],
+    });
+    const resolved = resolvePlanOption({
+      current: serverDrivenCurrent,
+      currentPlan: PLANS[1],
+      targetPlan: PLANS[2],
+      targetCycle: 'monthly',
+    });
+    expect(resolved.allowed).toBe(false);
+    expect(resolved.label).toBe('Custom server block');
+    expect(resolved.reason).toBe('Server says prepaid review required.');
+
+    // 2. Active annual -> monthly mid-term blocked on higher/same tier
+    const activeAnnual = makeCurrent({
+      subscription: { ...makeCurrent().subscription!, status: 'active', billingCycle: 'annual' },
+    });
+    const annualToMonthlyBlocked = classifyPlanOption({
+      current: activeAnnual,
+      currentPlan: PLANS[1],
+      targetPlan: PLANS[1],
+      targetCycle: 'monthly',
+    });
+    expect(annualToMonthlyBlocked.allowed).toBe(false);
+    expect(annualToMonthlyBlocked.reason).toMatch(/annual to monthly billing is not allowed mid-term/i);
+
+    // 3. Same sortOrder with higher price blocked (upgrades require strictly higher sortOrder)
+    const sameOrderHigherPrice: TenantPublicPlan = {
+      ...PLANS[1],
+      id: 88,
+      slug: 'growth_plus_same_order',
+      sortOrder: PLANS[1].sortOrder,
+      monthlyPrice: '250.00',
+      annualPrice: '2500.00',
+    };
+    const sameOrderOpt = classifyPlanOption({
+      current: makeCurrent(),
+      currentPlan: PLANS[1],
+      targetPlan: sameOrderHigherPrice,
+      targetCycle: 'monthly',
+    });
+    expect(sameOrderOpt.allowed).toBe(false);
+    expect(sameOrderOpt.reason).toMatch(/higher-tier plan/i);
+
+    // 4. Cancelled and read_only customers can start a new annual subscription
+    for (const status of ['cancelled', 'read_only'] as const) {
+      const subState = makeCurrent({
+        status,
+        isWritable: false,
+        isReadOnly: true,
+        subscription: { ...makeCurrent().subscription!, status, billingCycle: 'monthly' },
+      });
+      const newAnnual = classifyPlanOption({
+        current: subState,
+        currentPlan: PLANS[1],
+        targetPlan: PLANS[1],
+        targetCycle: 'annual',
+      });
+      expect(newAnnual.allowed).toBe(true);
+      expect(newAnnual.kind).toBe('new');
+      expect(newAnnual.requiresPayment).toBe(true);
+    }
+
+    // 5. TenantBillingPage enables Annual toggle for cancelled/read_only and honors server paymentEligibility
+    const readOnlyMonthly = makeCurrent({
+      status: 'read_only',
+      isWritable: false,
+      isReadOnly: true,
+      subscription: { ...makeCurrent().subscription!, status: 'read_only', billingCycle: 'monthly' },
+    });
+    const blockedInv: TenantInvoiceRow = {
+      ...SAMPLE_INVOICES[0],
+      id: 404,
+      invoice_number: 'SUB-BLK-404',
+      status: 'open',
+      invoice_type: 'upgrade_proration',
+      billing_cycle: 'monthly',
+      paymentEligibility: {
+        allowed: false,
+        code: 'UPGRADE_PLAN_NOT_HIGHER',
+        reason: 'This upgrade invoice would not move the subscription to a higher plan.',
+      },
+    };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/subscriptions/current')) return jsonResponse(readOnlyMonthly);
+      if (url.includes('/api/subscriptions/plans')) return jsonResponse({ currency: 'MWK', currencySymbol: 'K', plans: PLANS });
+      if (url.includes('/api/subscriptions/invoices')) return jsonResponse({ invoices: [blockedInv] });
+      if (url.includes('/api/subscriptions/payments')) return jsonResponse({ payments: [] });
+      if (url.includes('/api/subscriptions/billing-admins')) return jsonResponse({ billingAdmins: [] });
+      if (url.includes('/api/subscriptions/audit')) return jsonResponse({ events: [] });
+      return jsonResponse({}, 404);
+    });
+
+    render(<TenantBillingPage />);
+    fireEvent.click(await screen.findByRole('tab', { name: /Plans & Changes/i }));
+    const roAnnualBtn = await screen.findByRole('button', { name: 'Annual' });
+    expect(roAnnualBtn).not.toBeDisabled();
+    fireEvent.click(roAnnualBtn);
+    expect(screen.getByText(/MWK 2,000\.00 \/ year/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Invoices & payments/i }));
+    expect(await screen.findByText('SUB-BLK-404')).toBeInTheDocument();
+    expect(screen.getByText('Not eligible')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Submit payment/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+    const dlg = await screen.findByRole('dialog');
+    expect(within(dlg).getByText(/would not move the subscription to a higher plan/i)).toBeInTheDocument();
+  });
+
+  it('shows in-app billing alerts on overview and displays previous rejection reason inside Resubmit payment modal', async () => {
+    const rejectedInv: TenantInvoiceRow = {
+      ...SAMPLE_INVOICES[0],
+      id: 505,
+      invoice_number: 'SUB-REJ-505',
+      status: 'rejected',
+      total_amount: '200.00',
+    };
+    const rejectedPay: TenantPaymentRow = {
+      ...SAMPLE_PAYMENTS[2],
+      id: 909,
+      invoice_id: 505,
+      normalized_reference: 'BAD-REF-909',
+      status: 'rejected',
+      rejection_reason: 'Reference not found on bank statement',
+      verified_at: '2026-12-25T14:00:00.000Z',
+    };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/subscriptions/current')) return jsonResponse(makeCurrent());
+      if (url.includes('/api/subscriptions/plans')) return jsonResponse({ currency: 'MWK', currencySymbol: 'K', plans: PLANS });
+      if (url.includes('/api/subscriptions/invoices')) return jsonResponse({ invoices: [rejectedInv] });
+      if (url.includes('/api/subscriptions/payments')) return jsonResponse({ payments: [rejectedPay] });
+      if (url.includes('/api/subscriptions/billing-admins')) return jsonResponse({ billingAdmins: [] });
+      if (url.includes('/api/subscriptions/audit')) return jsonResponse({ events: [] });
+      return jsonResponse({}, 404);
+    });
+
+    render(<TenantBillingPage />);
+
+    // Alert strip visible immediately on Overview & Usage tab
+    const alertsRegion = await screen.findByRole('region', { name: 'Billing alerts' });
+    expect(within(alertsRegion).getByText(/1 payment rejected/i)).toBeInTheDocument();
+    expect(within(alertsRegion).getByText(/Reference not found on bank statement/i)).toBeInTheDocument();
+
+    // Clicking Resubmit payment in alert switches to Invoices & Payments tab
+    fireEvent.click(within(alertsRegion).getByRole('button', { name: 'Resubmit payment' }));
+    const invMatches = await screen.findAllByText('SUB-REJ-505');
+    expect(invMatches.length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Reason: Reference not found on bank statement/i)).toBeInTheDocument();
+
+    // Opening Resubmit payment modal shows exact previous rejection reason and reference
+    const invRow = screen.getAllByText('SUB-REJ-505')[0].closest('tr')!;
+    fireEvent.click(within(invRow).getByRole('button', { name: 'Resubmit payment' }));
+    const modal = await screen.findByRole('dialog');
+    expect(within(modal).getByText(/Resubmitting after rejection/i)).toBeInTheDocument();
+    expect(within(modal).getByText(/BAD-REF-909/i)).toBeInTheDocument();
+    expect(within(modal).getByText(/Reference not found on bank statement/i)).toBeInTheDocument();
   });
 });

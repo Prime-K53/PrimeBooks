@@ -366,6 +366,11 @@ async function main() {
       assert.equal(upload.status, 201, upload.text);
       const evidenceId = Number(upload.data.evidence.id);
 
+      // Test 3 switched Company A to 'active' to test upgrade quotes; restore 'trial' so the 'new' invoice invAId is payable.
+      await db.withSystemDb(tx =>
+        tx.query(`UPDATE subscriptions SET status = 'trial' WHERE company_id = $1`, [ids.companyAId])
+      );
+
       const paySubmit = await clientA.post(
         '/api/subscriptions/payments',
         {
@@ -422,7 +427,7 @@ async function main() {
       assert.equal(evAudit.rows.length, 1);
       assert.equal(evAudit.rows[0].actor_scope, 'owner');
 
-      // Tamper stored sha256_hex to confirm integrity failure returns 409
+      // Tamper stored sha256_hex to confirm integrity failure returns 409 and does NOT emit PAYMENT_EVIDENCE_VIEWED
       const origSha = await db.withSystemDb(async tx => {
         const prev = await tx.query<{ sha256_hex: string }>(`SELECT sha256_hex FROM stored_files WHERE id = $1`, [evidenceId]);
         await tx.query(`UPDATE stored_files SET sha256_hex = $2 WHERE id = $1`, [evidenceId, '0'.repeat(64)]);
@@ -431,11 +436,26 @@ async function main() {
       const evTampered = await clientA.get(`/api/subscriptions/payments/${submissionId}/evidence`);
       assert.equal(evTampered.status, 409, evTampered.text);
       assert.equal(evTampered.data.code, 'EVIDENCE_INTEGRITY_FAILURE');
+      const evAuditAfterTamper = await db.withSystemDb(tx =>
+        tx.query<{ cnt: string }>(
+          `SELECT COUNT(*)::text AS cnt FROM subscription_audit_events
+            WHERE company_id = $1 AND event_type = 'PAYMENT_EVIDENCE_VIEWED' AND entity_id = $2`,
+          [ids.companyAId, evidenceId]
+        )
+      );
+      assert.equal(evAuditAfterTamper.rows[0].cnt, '1', 'Failed integrity check must not record PAYMENT_EVIDENCE_VIEWED');
       await db.withSystemDb(tx =>
         tx.query(`UPDATE stored_files SET sha256_hex = $2 WHERE id = $1`, [evidenceId, origSha])
       );
 
-      console.log('  PASS  5. Payment list enriched with invoice metadata & tenant-scoped receipt retrieval + SHA-256 check');
+      // Platform admin evidence download includes strict security headers
+      const evPlatform = await fetchBinaryWithClient(adminAuth.client, `/api/platform/payments/${submissionId}/evidence`);
+      assert.equal(evPlatform.status, 200, evPlatform.text);
+      assert.equal(evPlatform.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(evPlatform.headers.get('cache-control'), 'private, no-store');
+      assert.match(String(evPlatform.headers.get('content-disposition') || ''), /^attachment; filename="/);
+
+      console.log('  PASS  5. Payment list enriched with invoice metadata & tenant/platform receipt retrieval + SHA-256 check');
     }
 
     // 7. Billing admins list excludes revoked, expired membership, and inactive user rows
@@ -518,9 +538,102 @@ async function main() {
       console.log('  PASS  7. Suspended subscription consistently blocks invoices, upgrade quotes & self-service cancel');
     }
 
+    // 9. Phase 5A lifecycle parity: safe invoice projection, invalid billingCycle, suspended payment submit, and derived status guards
+    {
+      // Safe column projection on GET /api/subscriptions/invoices (omits internal idempotency columns)
+      const listA = await clientA.get('/api/subscriptions/invoices');
+      assert.equal(listA.status, 200, listA.text);
+      assert.ok(listA.data.invoices.length > 0);
+      assert.equal('idempotency_key' in listA.data.invoices[0], false);
+      assert.equal('idempotency_request_hash' in listA.data.invoices[0], false);
+
+      // Suspended subscription also blocks manual payment submissions against an open invoice
+      const openInvSusp = await db.withSystemDb(async tx => {
+        const subRow = await tx.query<{ id: number }>(`SELECT id FROM subscriptions WHERE company_id = $1`, [ids.companyAId]);
+        const ins = await tx.query<{ id: number }>(
+          `INSERT INTO subscription_invoices (
+             company_id, subscription_id, invoice_number, invoice_type, plan_id,
+             billing_cycle, currency, subtotal, proration_credit, total_amount, status, due_at
+           ) VALUES ($1, $2, 'SUB-P5A-SUSP-OPEN', 'renewal', $3, 'monthly', 'MWK', 20000.00, 0.00, 20000.00, 'open', NOW() + INTERVAL '7 days')
+           RETURNING id`,
+          [ids.companyAId, Number(subRow.rows[0].id), ids.silverId]
+        );
+        return Number(ins.rows[0].id);
+      });
+      const paySusp = await clientA.post(
+        '/api/subscriptions/payments',
+        {
+          invoiceId: openInvSusp,
+          paymentMethod: 'bank_transfer',
+          paymentReference: 'P5A-SUSP-PAY-99',
+          amountPaid: '20000.00',
+        },
+        { 'Idempotency-Key': 'p5a-susp-pay-99' }
+      );
+      assert.equal(paySusp.status, 409, paySusp.text);
+      assert.equal(paySusp.data.code, 'SUBSCRIPTION_SUSPENDED');
+
+      // Invalid billingCycle rejected on tenant routes (no silent coercion to 'monthly')
+      for (const route of ['/api/subscriptions/upgrade-quote', '/api/subscriptions/downgrade', '/api/subscriptions/invoices']) {
+        const bad = await clientB.post(route, { planSlug: 'gold', billingCycle: 'custom' });
+        assert.equal(bad.status, 400, `${route}: ${bad.text}`);
+        assert.equal(bad.data.code, 'INVALID_BILLING_CYCLE');
+      }
+
+      // Expired trial (stale DB status='trial', trial_ends_at in past) blocks trial preview switching
+      await db.withSystemDb(tx =>
+        tx.query(
+          `UPDATE subscriptions SET status = 'trial', trial_ends_at = NOW() - INTERVAL '1 day', current_period_end = NULL, grace_ends_at = NULL, cancel_at_period_end = FALSE WHERE company_id = $1`,
+          [ids.companyBId]
+        )
+      );
+      const expiredTrialSwitch = await clientB.post('/api/subscriptions/trial/switch-plan', { planSlug: 'silver' });
+      assert.equal(expiredTrialSwitch.status, 409, expiredTrialSwitch.text);
+      assert.equal(expiredTrialSwitch.data.code, 'NOT_IN_TRIAL');
+
+      // Effectively-cancelled (stale DB status='active', cancel_at_period_end=TRUE, past period_end) blocks downgrade & cancel
+      await db.withSystemDb(tx =>
+        tx.query(
+          `UPDATE subscriptions
+              SET status = 'active', plan_id = $2, billing_cycle = 'monthly',
+                  current_period_start = NOW() - INTERVAL '40 days',
+                  current_period_end = NOW() - INTERVAL '2 days',
+                  cancel_at_period_end = TRUE
+            WHERE company_id = $1`,
+          [ids.companyBId, ids.goldId]
+        )
+      );
+      const downCancelled = await clientB.post('/api/subscriptions/downgrade', { planSlug: 'silver', billingCycle: 'monthly' });
+      assert.equal(downCancelled.status, 409, downCancelled.text);
+      assert.equal(downCancelled.data.code, 'SUBSCRIPTION_CANCELLED');
+      const cancelAgain = await clientB.post('/api/subscriptions/cancel', { reason: 'Already effectively cancelled' });
+      assert.equal(cancelAgain.status, 409, cancelAgain.text);
+      assert.equal(cancelAgain.data.code, 'SUBSCRIPTION_CANCELLED');
+
+      // Grace-window stale DB status='active' gives unusedCredit='0.00' on upgrade-quote (matches createUpgradeProrationInvoice)
+      await db.withSystemDb(tx =>
+        tx.query(
+          `UPDATE subscriptions
+              SET status = 'active', plan_id = $2, billing_cycle = 'monthly',
+                  current_period_start = NOW() - INTERVAL '32 days',
+                  current_period_end = NOW() - INTERVAL '2 days',
+                  grace_ends_at = NOW() + INTERVAL '5 days',
+                  cancel_at_period_end = FALSE
+            WHERE company_id = $1`,
+          [ids.companyBId, ids.silverId]
+        )
+      );
+      const graceQuote = await clientB.post('/api/subscriptions/upgrade-quote', { planSlug: 'gold', billingCycle: 'monthly' });
+      assert.equal(graceQuote.status, 200, graceQuote.text);
+      assert.equal(graceQuote.data.unusedCredit, '0.00');
+      assert.equal(graceQuote.data.amountDue, graceQuote.data.targetCharge);
+
+      console.log('  PASS  8. Safe invoice projection, billingCycle validation, suspended payment block & derived lifecycle parity');
+    }
+
     // Quick sanity check that platform admin id is still valid and unused warnings avoided
     assert.ok(adminUserId > 0);
-    console.log('\nALL 7 PHASE 5A BACKEND GAP CLOSURE TESTS PASSED.');
+    console.log('\nALL 8 PHASE 5A BACKEND GAP CLOSURE TESTS PASSED.');
   } finally {
     await srv.close();
   }

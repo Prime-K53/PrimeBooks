@@ -544,14 +544,14 @@ async function main() {
       const trialSilverAi = await reqJson(baseUrl, 'GET', '/api/ai/specialists', { token: life.token });
       assertEntitlementDenied(trialSilverAi, 'ai.intelligence', 'Trial switched to Silver loses AI');
 
-      // Upgrade via invoice + verified payment takes effect immediately
+      // Convert trial to paid Diamond via invoice + verified payment (takes effect immediately)
       const diamondPlan = await db.withSystemDb(tx => getPlanBySlug(tx, 'diamond'));
       const upgradeAmount = Number(diamondPlan!.monthlyPrice) > 0 ? diamondPlan!.monthlyPrice : '150000.00';
       const inv = await db.withSystemDb(tx =>
         createSubscriptionInvoice(tx, {
           companyId: life.companyId,
           subscriptionId: afterSub!.id,
-          invoiceType: 'upgrade_proration',
+          invoiceType: 'new',
           planId: diamondPlan!.id,
           billingCycle: 'monthly',
           subtotal: upgradeAmount,

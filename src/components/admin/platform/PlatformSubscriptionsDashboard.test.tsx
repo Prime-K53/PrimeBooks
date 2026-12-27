@@ -749,6 +749,13 @@ describe('PlatformPaymentsSection', () => {
           pagination: { page: 1, limit: 25, offset: 0, total: 1 },
         });
       }
+      if (url.startsWith('/api/platform/invoices')) {
+        return jsonResponse({
+          invoices: [],
+          pagination: { page: 1, limit: 25, offset: 0, total: 0 },
+          ineligibleOpenCount: 0,
+        });
+      }
       if (url.startsWith('/api/platform/payments')) {
         return jsonResponse({
           payments: [SAMPLE_PENDING_PAYMENT],
@@ -771,9 +778,10 @@ describe('PlatformPaymentsSection', () => {
     const confirmReject = await screen.findByRole('button', { name: 'Confirm rejection' });
     expect(confirmReject).toBeDisabled();
 
-    fireEvent.change(screen.getByPlaceholderText(/Reference not found on bank statement/i), {
-      target: { value: 'Underpaid by 5.00' },
-    });
+    fireEvent.click(screen.getByRole('button', { name: 'Amount does not match invoice total' }));
+    expect(screen.getByPlaceholderText(/Reference not found on bank statement/i)).toHaveValue(
+      'Amount does not match invoice total'
+    );
     expect(confirmReject).toBeDisabled();
 
     fireEvent.click(screen.getByLabelText(/I confirm I want to reject this payment submission/i));
@@ -784,5 +792,198 @@ describe('PlatformPaymentsSection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close dialog' }));
     fireEvent.click(screen.getByRole('tab', { name: /Verification history/i }));
     expect(await screen.findByText('REF-OLD-500')).toBeInTheDocument();
+  });
+
+  it('displays launch pricing readiness banner and Pricing needed badge for unpriced active standard plans', async () => {
+    const unpricedPlan: PlatformPlan = {
+      ...SAMPLE_PLANS[0],
+      id: 99,
+      slug: 'silver',
+      displayName: 'Silver',
+      monthlyPrice: '0.00',
+      annualPrice: '0.00',
+      isQuoteOnly: false,
+      isActive: true,
+    };
+    fetchMock.mockImplementation(async (input) => {
+      if (String(input) === '/api/platform/entitlements') {
+        return jsonResponse({ entitlements: [] });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <PlatformPlansSection
+        plans={[unpricedPlan, SAMPLE_PLANS[1]]}
+        versioningMode="live_reference"
+        loading={false}
+        error={null}
+        onRefresh={vi.fn()}
+        onPlanMutated={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/Launch pricing readiness:/i)).toBeInTheDocument();
+    expect(screen.getByText('Pricing needed')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Configure Silver pricing' }));
+    expect(await screen.findByText('Edit plan: Silver')).toBeInTheDocument();
+  });
+
+  it('shows ineligible open invoices on Invoices tab, applies filters, sends Idempotency-Key, and delegates success banner to parent', async () => {
+    const requestedUrls: string[] = [];
+    const voidKeys: Array<string | null> = [];
+    const onPaymentDecided = vi.fn();
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url === '/api/platform/invoices/901/void' && init?.method === 'POST') {
+        voidKeys.push(new Headers(init?.headers).get('Idempotency-Key'));
+        return jsonResponse({
+          invoice: {
+            id: 901,
+            company_id: 42,
+            invoice_number: 'SUB-STALE-901',
+            status: 'void',
+          },
+        });
+      }
+      if (url.startsWith('/api/platform/invoices')) {
+        return jsonResponse({
+          invoices: [
+            {
+              id: 901,
+              company_id: 42,
+              company_name: 'Alpha Print Ltd',
+              subscription_id: 101,
+              invoice_number: 'SUB-STALE-901',
+              invoice_type: 'upgrade_proration',
+              plan_id: 10,
+              billing_cycle: 'monthly',
+              currency: 'MWK',
+              subtotal: '50000.00',
+              proration_credit: '0.00',
+              total_amount: '50000.00',
+              status: 'open',
+              period_start: null,
+              period_end: null,
+              due_at: null,
+              paid_at: null,
+              notes: null,
+              created_by: 7,
+              created_at: '2026-12-20T00:00:00.000Z',
+              updated_at: '2026-12-20T00:00:00.000Z',
+              plan_slug: 'test_basic',
+              plan_display_name: 'Test Basic',
+              subscription_status: 'active',
+              pending_payment_count: 0,
+              eligibility: {
+                allowed: false,
+                code: 'UPGRADE_PLAN_NOT_HIGHER',
+                reason: 'This upgrade invoice would not move the subscription to a higher plan.',
+              },
+            },
+          ],
+          pagination: { page: 1, limit: 25, offset: 0, total: 1 },
+          ineligibleOpenCount: 1,
+        });
+      }
+      if (url.startsWith('/api/platform/payments')) {
+        return jsonResponse({
+          payments: [],
+          pagination: { page: 1, limit: 25, offset: 0, total: 0 },
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <PlatformPaymentsSection
+        refreshTick={0}
+        initialSubTab="invoices"
+        initialInvoiceEligibility="ineligible"
+        onPaymentDecided={onPaymentDecided}
+      />
+    );
+
+    expect(await screen.findByText(/SUB-STALE-901/)).toBeInTheDocument();
+    expect(screen.getByText('Ineligible')).toBeInTheDocument();
+    expect(screen.getByText(/would not move the subscription to a higher plan/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Void invoice' }));
+    const confirmVoid = await screen.findByRole('button', { name: 'Confirm void' });
+    expect(confirmVoid).toBeDisabled();
+
+    fireEvent.click(screen.getByLabelText(/I confirm I want to void this invoice/i));
+    expect(confirmVoid).toBeEnabled();
+    fireEvent.click(confirmVoid);
+
+    await waitFor(() => {
+      expect(onPaymentDecided).toHaveBeenCalledWith(expect.stringContaining('SUB-STALE-901 voided'));
+    });
+    expect(voidKeys).toHaveLength(1);
+    expect(voidKeys[0]).toMatch(/^void-901-/);
+    expect(screen.queryByText(/SUB-STALE-901 voided/i)).not.toBeInTheDocument();
+    expect(requestedUrls.some((u) => u.startsWith('/api/platform/invoices') && u.includes('eligibility=ineligible'))).toBe(true);
+  });
+
+  it('shows exactly one success banner in PlatformSubscriptionsDashboard after a plan update', async () => {
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.startsWith('/api/platform/subscriptions/overview')) {
+        return jsonResponse({
+          generatedAt: '2026-12-26T00:00:00.000Z',
+          expiringWithinDays: 14,
+          counts: {
+            totalCompanies: 1,
+            testDemoCompanies: 0,
+            productionCompanies: 1,
+            missingSubscription: 0,
+            trial: 1,
+            active: 0,
+            grace: 0,
+            readOnly: 0,
+            pendingPayment: 0,
+            suspended: 0,
+            cancelled: 0,
+            scheduledCancellations: 0,
+            adminOverridesActive: 0,
+            expiringSoon: 0,
+          },
+          planDistribution: [],
+          invoices: { openCount: 0, openTotalAmount: '0.00', paidTotalAmount: '0.00' },
+          payments: { pendingVerificationCount: 0, pendingTotalAmount: '0.00', approvedCount: 0, rejectedCount: 0 },
+          launchReadiness: { unpricedActivePlansCount: 1, unpricedPlanSlugs: ['test_basic'], ineligibleOpenInvoicesCount: 0 },
+        });
+      }
+      if (url === '/api/platform/plans' && (!init?.method || init.method === 'GET')) {
+        return jsonResponse({ plans: SAMPLE_PLANS, versioningMode: 'live_reference' });
+      }
+      if (url === '/api/platform/entitlements') {
+        return jsonResponse({ entitlements: [] });
+      }
+      if (url === `/api/platform/plans/${SAMPLE_PLANS[0].id}` && init?.method === 'PATCH') {
+        return jsonResponse({
+          plan: { ...SAMPLE_PLANS[0], monthlyPrice: '25000.00', annualPrice: '250000.00' },
+          appliedToExistingSubscribers: false,
+          activeSubscriberCount: 0,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<PlatformSubscriptionsDashboard />);
+    expect(await screen.findByText('Platform Subscription Administration')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Plans/i }));
+    fireEvent.click(await screen.findByRole('button', { name: `Configure ${SAMPLE_PLANS[0].displayName} pricing` }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByPlaceholderText('Enter amount (e.g. 0.00)'), {
+      target: { value: '25000.00' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText(new RegExp(`Plan '${SAMPLE_PLANS[0].displayName}' updated`, 'i'))).toHaveLength(1);
+    });
   });
 });

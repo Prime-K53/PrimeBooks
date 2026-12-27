@@ -37,21 +37,33 @@ import {
   formatShortDate,
   getInvoiceStatusMeta,
   getPaymentSubmissionStatusMeta,
+  isMonthlyToAnnualSwitchDisabled,
   moneyEqualStrict,
+  MONTHLY_TO_ANNUAL_DISABLED_REASON,
   parseMoneyCentsSafe,
   validateEvidenceFile,
 } from './tenantSubscriptionHelpers';
+
+export interface TenantBillingAlertSummary {
+  openCount: number;
+  rejectedCount: number;
+  pendingVerificationCount: number;
+  ineligibleOpenCount: number;
+  latestRejectionReason: string | null;
+}
 
 interface TenantBillingWorkspaceSectionProps {
   current: TenantCurrentSubscriptionResponse;
   refreshTick: number;
   onPaymentSubmitted: (message: string) => void;
+  onBillingSummary?: (summary: TenantBillingAlertSummary) => void;
 }
 
 export const TenantBillingWorkspaceSection: React.FC<TenantBillingWorkspaceSectionProps> = ({
   current,
   refreshTick,
   onPaymentSubmitted,
+  onBillingSummary,
 }) => {
   const canManage = current.authority.canManageBilling;
 
@@ -121,17 +133,47 @@ export const TenantBillingWorkspaceSection: React.FC<TenantBillingWorkspaceSecti
     return map;
   }, [invoices]);
 
+  const latestRejectionByInvoiceId = useMemo(() => {
+    const map = new Map<number, TenantPaymentRow>();
+    const sorted = [...payments]
+      .filter(p => p.status === 'rejected')
+      .sort((a, b) => {
+        const at = new Date(a.verified_at || a.submitted_at || 0).getTime();
+        const bt = new Date(b.verified_at || b.submitted_at || 0).getTime();
+        if (bt !== at) return bt - at;
+        return b.id - a.id;
+      });
+    for (const p of sorted) {
+      if (!map.has(p.invoice_id)) {
+        map.set(p.invoice_id, p);
+      }
+    }
+    return map;
+  }, [payments]);
+
   const summary = useMemo(() => {
     let outstandingCents = 0n;
     let pendingVerificationCount = 0;
     let paidCount = 0;
     let openCount = 0;
+    let rejectedCount = 0;
+    let ineligibleOpenCount = 0;
+    let latestRejectionReason: string | null = null;
     const currency = invoices[0]?.currency || 'MWK';
 
     for (const inv of invoices) {
       if (inv.status === 'open') {
         openCount += 1;
         outstandingCents += parseMoneyCentsSafe(inv.total_amount) ?? 0n;
+        if (inv.paymentEligibility && !inv.paymentEligibility.allowed) ineligibleOpenCount += 1;
+      } else if (inv.status === 'rejected') {
+        rejectedCount += 1;
+        outstandingCents += parseMoneyCentsSafe(inv.total_amount) ?? 0n;
+        if (inv.paymentEligibility && !inv.paymentEligibility.allowed) ineligibleOpenCount += 1;
+        if (!latestRejectionReason) {
+          const rej = latestRejectionByInvoiceId.get(inv.id);
+          if (rej?.rejection_reason) latestRejectionReason = rej.rejection_reason;
+        }
       } else if (inv.status === 'pending_verification') {
         pendingVerificationCount += 1;
         outstandingCents += parseMoneyCentsSafe(inv.total_amount) ?? 0n;
@@ -145,9 +187,23 @@ export const TenantBillingWorkspaceSection: React.FC<TenantBillingWorkspaceSecti
       outstandingText: formatMoneyCentsStrict(outstandingCents, currency),
       pendingVerificationCount,
       openCount,
+      rejectedCount,
+      ineligibleOpenCount,
+      latestRejectionReason,
       paidCount,
     };
-  }, [invoices]);
+  }, [invoices, latestRejectionByInvoiceId]);
+
+  useEffect(() => {
+    if (!canManage || loading || !onBillingSummary) return;
+    onBillingSummary({
+      openCount: summary.openCount,
+      rejectedCount: summary.rejectedCount,
+      pendingVerificationCount: summary.pendingVerificationCount,
+      ineligibleOpenCount: summary.ineligibleOpenCount,
+      latestRejectionReason: summary.latestRejectionReason,
+    });
+  }, [canManage, loading, onBillingSummary, summary]);
 
   const openPaymentSubmission = (invoice: TenantInvoiceRow) => {
     setPaymentModalInvoice(invoice);
@@ -322,6 +378,29 @@ export const TenantBillingWorkspaceSection: React.FC<TenantBillingWorkspaceSecti
     amountPaid.trim() !== '' &&
     !moneyEqualStrict(amountPaid, paymentModalInvoice.total_amount);
 
+  const getInvoicePaymentBlock = (inv: TenantInvoiceRow): { blocked: boolean; reason?: string; code?: string } => {
+    if (inv.paymentEligibility) {
+      return {
+        blocked: !inv.paymentEligibility.allowed,
+        reason: inv.paymentEligibility.reason,
+        code: inv.paymentEligibility.code,
+      };
+    }
+    const fallbackBlocked =
+      ['new', 'renewal', 'upgrade_proration'].includes(inv.invoice_type) &&
+      isMonthlyToAnnualSwitchDisabled({
+        status: current.status,
+        currentBillingCycle: current.subscription?.billingCycle,
+        targetBillingCycle: inv.billing_cycle,
+        invoiceType: inv.invoice_type,
+      });
+    return {
+      blocked: fallbackBlocked,
+      reason: fallbackBlocked ? MONTHLY_TO_ANNUAL_DISABLED_REASON : undefined,
+      code: fallbackBlocked ? 'BILLING_CYCLE_SWITCH_DISABLED' : undefined,
+    };
+  };
+
   return (
     <div className="space-y-4">
       {error && (
@@ -342,7 +421,9 @@ export const TenantBillingWorkspaceSection: React.FC<TenantBillingWorkspaceSecti
             {summary.outstandingText}
           </div>
           <div className="mt-0.5 text-2xs tabular-nums text-slate-500 dark:text-slate-400">
-            {summary.openCount} pending payment · {summary.pendingVerificationCount} awaiting verification
+            {summary.openCount} pending payment
+            {summary.rejectedCount > 0 ? ` · ${summary.rejectedCount} rejected` : ''} ·{' '}
+            {summary.pendingVerificationCount} awaiting verification
           </div>
         </div>
         <div className="bg-white px-4 py-3.5 dark:bg-slate-900">
@@ -407,8 +488,11 @@ export const TenantBillingWorkspaceSection: React.FC<TenantBillingWorkspaceSecti
               <tbody>
                 {invoices.map(inv => {
                   const meta = getInvoiceStatusMeta(inv.status);
+                  const paymentBlock = getInvoicePaymentBlock(inv);
                   const canSubmitPayment =
-                    inv.status === 'open' && current.status !== 'suspended';
+                    (inv.status === 'open' || inv.status === 'rejected') &&
+                    current.status !== 'suspended' &&
+                    !paymentBlock.blocked;
                   return (
                     <tr key={inv.id}>
                       <td className="font-mono text-xs font-medium text-slate-900 dark:text-slate-100">
@@ -427,6 +511,11 @@ export const TenantBillingWorkspaceSection: React.FC<TenantBillingWorkspaceSecti
                         <StatusBadge tone={meta.tone} showIcon>
                           {meta.label}
                         </StatusBadge>
+                        {inv.status === 'rejected' && latestRejectionByInvoiceId.get(inv.id)?.rejection_reason && (
+                          <div className="mt-1 max-w-[240px] text-2xs text-rose-700 dark:text-rose-300">
+                            Reason: {latestRejectionByInvoiceId.get(inv.id)?.rejection_reason}
+                          </div>
+                        )}
                       </td>
                       <td className="numeric-cell font-mono tabular-nums">
                         {formatMoneyStrict(inv.total_amount, inv.currency)}
@@ -456,9 +545,23 @@ export const TenantBillingWorkspaceSection: React.FC<TenantBillingWorkspaceSecti
                               size="sm"
                               onClick={() => openPaymentSubmission(inv)}
                             >
-                              Submit payment
+                              {inv.status === 'rejected' ? 'Resubmit payment' : 'Submit payment'}
                             </Button>
                           )}
+                          {(inv.status === 'open' || inv.status === 'rejected') &&
+                            paymentBlock.blocked && (
+                              <span
+                                className="text-2xs text-amber-700 dark:text-amber-400"
+                                title={paymentBlock.reason}
+                              >
+                                {paymentBlock.code === 'BILLING_CYCLE_SWITCH_DISABLED'
+                                  ? current.subscription?.billingCycle === 'annual' &&
+                                    inv.billing_cycle === 'monthly'
+                                    ? 'Annual-to-monthly disabled'
+                                    : 'Monthly-to-annual disabled'
+                                  : 'Not eligible'}
+                              </span>
+                            )}
                         </div>
                       </td>
                     </tr>
@@ -702,17 +805,40 @@ export const TenantBillingWorkspaceSection: React.FC<TenantBillingWorkspaceSecti
                 </div>
               </dl>
 
-              {selectedInvoice.status === 'open' && current.status !== 'suspended' && (
-                <div className="flex justify-end">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => openPaymentSubmission(selectedInvoice)}
-                  >
-                    Submit manual payment
-                  </Button>
-                </div>
+              {selectedInvoice.status === 'rejected' && latestRejectionByInvoiceId.get(selectedInvoice.id) && (
+                <InlineAlert tone="error">
+                  <strong>Previous payment rejected:</strong>{' '}
+                  {latestRejectionByInvoiceId.get(selectedInvoice.id)?.rejection_reason || 'No reason provided.'}
+                  {latestRejectionByInvoiceId.get(selectedInvoice.id)?.normalized_reference
+                    ? ` (Reference: ${latestRejectionByInvoiceId.get(selectedInvoice.id)?.normalized_reference})`
+                    : ''}
+                </InlineAlert>
               )}
+
+              {(selectedInvoice.status === 'open' || selectedInvoice.status === 'rejected') &&
+                current.status !== 'suspended' &&
+                getInvoicePaymentBlock(selectedInvoice).blocked && (
+                  <InlineAlert tone="warning">
+                    {getInvoicePaymentBlock(selectedInvoice).reason ||
+                      MONTHLY_TO_ANNUAL_DISABLED_REASON}
+                  </InlineAlert>
+                )}
+
+              {(selectedInvoice.status === 'open' || selectedInvoice.status === 'rejected') &&
+                current.status !== 'suspended' &&
+                !getInvoicePaymentBlock(selectedInvoice).blocked && (
+                  <div className="flex justify-end">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => openPaymentSubmission(selectedInvoice)}
+                    >
+                      {selectedInvoice.status === 'rejected'
+                        ? 'Resubmit manual payment'
+                        : 'Submit manual payment'}
+                    </Button>
+                  </div>
+                )}
             </ModalBody>
           </>
         )}
@@ -740,6 +866,23 @@ export const TenantBillingWorkspaceSection: React.FC<TenantBillingWorkspaceSecti
             />
             <form onSubmit={handleSubmitPayment} className="flex min-h-0 flex-1 flex-col">
               <ModalBody>
+                {paymentModalInvoice.status === 'rejected' && (() => {
+                  const prevRejection = latestRejectionByInvoiceId.get(paymentModalInvoice.id);
+                  return (
+                    <InlineAlert tone="error">
+                      <div>
+                        <strong>Resubmitting after rejection</strong>
+                        {prevRejection?.normalized_reference || prevRejection?.payment_reference
+                          ? ` — previous reference: ${prevRejection.normalized_reference || prevRejection.payment_reference}`
+                          : ''}
+                      </div>
+                      <div className="mt-0.5">
+                        Reason: {prevRejection?.rejection_reason || 'Previous submission was rejected. Please verify your payment reference and amount before resubmitting.'}
+                      </div>
+                    </InlineAlert>
+                  );
+                })()}
+
                 <InlineAlert tone="info">
                   Submitting payment details records your claim for <strong>independent verification</strong>. Your subscription will remain unchanged until verified by the platform team.
                 </InlineAlert>

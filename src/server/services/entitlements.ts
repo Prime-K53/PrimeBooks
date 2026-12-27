@@ -269,8 +269,10 @@ export async function resolveCompanyEntitlements(
     ? new Date(s.pending_change_effective_at).getTime()
     : NaN;
   const pendingDue =
-    s.status !== 'suspended' &&
-    s.status !== 'cancelled' &&
+    derived.status !== 'suspended' &&
+    derived.status !== 'cancelled' &&
+    derived.status !== 'read_only' &&
+    derived.status !== 'pending_payment' &&
     Boolean(s.pending_slug) &&
     Number.isFinite(pendingEffectiveMs) &&
     now.getTime() >= pendingEffectiveMs;
@@ -278,6 +280,8 @@ export async function resolveCompanyEntitlements(
     pendingDue &&
     evaluatePlanTransitionEligibility({
       action: 'scheduled_downgrade_apply',
+      stage: 'apply',
+      effectiveStatus: derived.status,
       currentPlan: {
         id: Number(s.plan_row_id ?? s.plan_id),
         slug: String(s.plan_slug),
@@ -301,6 +305,7 @@ export async function resolveCompanyEntitlements(
       currentBillingCycle: (s.billing_cycle || 'monthly') as BillingCycle,
       targetBillingCycle: (s.pending_billing_cycle || s.billing_cycle || 'monthly') as BillingCycle,
       isPlatformAdmin: false,
+      now,
     }).allowed;
 
   const usePreview = !applyPendingDowngrade && s.status === 'trial' && Boolean(s.preview_slug);

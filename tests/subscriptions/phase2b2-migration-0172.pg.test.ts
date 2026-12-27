@@ -211,7 +211,147 @@ async function main() {
     assert.deepEqual(up3Again.applied, ['0173'], '0173 must re-apply after rollback');
     console.log('  PASS  Migration 0173 UP/idempotent/DOWN/re-UP preserved subscription data and index integrity');
 
-    console.log('ALL REAL POSTGRESQL MIGRATION 0172/0173 ACCEPTANCE CHECKS PASSED.');
+    // 7. 0174: RLS WITH CHECK hardening on public.subscriptions
+    const assert0174Policy = async (expectHardened: boolean, label: string) => {
+      const polRes = await client.query(
+        `SELECT qual, with_check
+           FROM pg_policies
+          WHERE schemaname = 'public'
+            AND tablename = 'subscriptions'
+            AND policyname = 'p_subscriptions_isolation'`
+      );
+      assert.equal(polRes.rows.length, 1, `${label}: p_subscriptions_isolation policy must exist`);
+      const qual = String(polRes.rows[0].qual || '');
+      const withCheck = polRes.rows[0].with_check === null ? null : String(polRes.rows[0].with_check);
+      if (expectHardened) {
+        assert.match(qual, /app_rls_allowed/i, `${label}: USING must use app_rls_allowed`);
+        assert.ok(withCheck && /app_rls_allowed/i.test(withCheck), `${label}: WITH CHECK must use app_rls_allowed`);
+      } else {
+        assert.match(qual, /app_current_company_id/i, `${label}: rollback USING must restore app_current_company_id`);
+        assert.equal(withCheck, null, `${label}: rollback must remove WITH CHECK`);
+      }
+    };
+    const up4 = await migrateUp(exec, { targetVersion: '0174' });
+    assert.deepEqual(up4.applied, ['0174'], 'First apply must apply 0174 only');
+    await assert0174Policy(true, '0174 UP');
+    const up4Repeat = await migrateUp(exec, { targetVersion: '0174' });
+    assert.equal(up4Repeat.applied.length, 0, '0174 re-run must be idempotent');
+    assert.ok(up4Repeat.skipped.includes('0174'));
+    const down4 = await migrateDown(exec, { steps: 1 });
+    assert.deepEqual(down4.rolledBack, ['0174']);
+    await assert0174Policy(false, '0174 DOWN');
+    const up4Again = await migrateUp(exec, { targetVersion: '0174' });
+    assert.deepEqual(up4Again.applied, ['0174'], '0174 must re-apply after rollback');
+    await assert0174Policy(true, '0174 re-UP');
+    console.log('  PASS  Migration 0174 UP/idempotent/DOWN/re-UP verified RLS USING + WITH CHECK policy');
+
+    // 8. 0175: Platform subscription admin columns, constraint, idempotency table, RLS & indexes
+    const expected0175Columns = [
+      'suspended_at',
+      'suspended_reason',
+      'admin_override_active',
+      'admin_override_reason',
+      'admin_override_expires_at',
+      'admin_override_by',
+      'admin_override_at',
+      'last_activation_source',
+    ];
+    const expected0175Indexes = [
+      'ix_platform_admin_idempotency_company',
+      'ix_subscriptions_status_period_end',
+      'ix_subscriptions_status_trial_end',
+      'ix_sub_invoices_status_due_at',
+    ];
+    const assert0175State = async (expectPresent: boolean, label: string) => {
+      const colRes = await client.query(
+        `SELECT column_name
+           FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'subscriptions'
+            AND column_name = ANY($1::text[])`,
+        [expected0175Columns]
+      );
+      assert.equal(
+        colRes.rows.length,
+        expectPresent ? expected0175Columns.length : 0,
+        `${label}: expected ${expectPresent ? expected0175Columns.length : 0} 0175 subscription columns`
+      );
+      const chkRes = await client.query(
+        `SELECT 1 FROM pg_constraint WHERE conname = 'chk_subscriptions_last_activation_source'`
+      );
+      assert.equal(chkRes.rows.length, expectPresent ? 1 : 0, `${label}: activation source check constraint`);
+      const tblRes = await client.query(
+        `SELECT c.relrowsecurity, c.relforcerowsecurity
+           FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relname = 'platform_admin_idempotency'`
+      );
+      assert.equal(tblRes.rows.length, expectPresent ? 1 : 0, `${label}: platform_admin_idempotency table`);
+      if (expectPresent) {
+        assert.equal(tblRes.rows[0].relrowsecurity, true, `${label}: RLS must be enabled`);
+        assert.equal(tblRes.rows[0].relforcerowsecurity, true, `${label}: FORCE RLS must be enabled`);
+        const polRes = await client.query(
+          `SELECT 1
+             FROM pg_policies
+            WHERE schemaname = 'public'
+              AND tablename = 'platform_admin_idempotency'
+              AND policyname = 'p_platform_admin_idempotency_system_only'`
+        );
+        assert.equal(polRes.rows.length, 1, `${label}: system-only RLS policy must exist`);
+      }
+      const idxRes = await client.query(
+        `SELECT indexname
+           FROM pg_indexes
+          WHERE schemaname = 'public'
+            AND indexname = ANY($1::text[])`,
+        [expected0175Indexes]
+      );
+      assert.equal(
+        idxRes.rows.length,
+        expectPresent ? expected0175Indexes.length : 0,
+        `${label}: expected ${expectPresent ? expected0175Indexes.length : 0} 0175 lookup indexes`
+      );
+    };
+    const up5 = await migrateUp(exec, { targetVersion: '0175' });
+    assert.deepEqual(up5.applied, ['0175'], 'First apply must apply 0175 only');
+    await assert0175State(true, '0175 UP');
+    const up5Repeat = await migrateUp(exec, { targetVersion: '0175' });
+    assert.equal(up5Repeat.applied.length, 0, '0175 re-run must be idempotent');
+    assert.ok(up5Repeat.skipped.includes('0175'));
+    const down5 = await migrateDown(exec, { steps: 1 });
+    assert.deepEqual(down5.rolledBack, ['0175']);
+    await assert0175State(false, '0175 DOWN');
+    const up5Again = await migrateUp(exec, { targetVersion: '0175' });
+    assert.deepEqual(up5Again.applied, ['0175'], '0175 must re-apply after rollback');
+    await assert0175State(true, '0175 re-UP');
+    console.log('  PASS  Migration 0175 UP/idempotent/DOWN/re-UP verified columns, constraint, RLS table & indexes');
+
+    // 9. 0176: Additive standard invoice idempotency unique index (leaves 0173 index intact)
+    const assert0176Indexes = async (expectStdIndex: boolean, label: string) => {
+      const stdIdx = await client.query(
+        `SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'uq_sub_invoice_standard_idempotency'`
+      );
+      assert.equal(stdIdx.rows.length, expectStdIndex ? 1 : 0, `${label}: uq_sub_invoice_standard_idempotency`);
+      const upgIdx = await client.query(
+        `SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'uq_sub_invoice_upgrade_idempotency'`
+      );
+      assert.equal(upgIdx.rows.length, 1, `${label}: 0173 uq_sub_invoice_upgrade_idempotency must remain intact`);
+    };
+    const up6 = await migrateUp(exec, { targetVersion: '0176' });
+    assert.deepEqual(up6.applied, ['0176'], 'First apply must apply 0176 only');
+    await assert0176Indexes(true, '0176 UP');
+    const up6Repeat = await migrateUp(exec, { targetVersion: '0176' });
+    assert.equal(up6Repeat.applied.length, 0, '0176 re-run must be idempotent');
+    assert.ok(up6Repeat.skipped.includes('0176'));
+    const down6 = await migrateDown(exec, { steps: 1 });
+    assert.deepEqual(down6.rolledBack, ['0176']);
+    await assert0176Indexes(false, '0176 DOWN');
+    const up6Again = await migrateUp(exec, { targetVersion: '0176' });
+    assert.deepEqual(up6Again.applied, ['0176'], '0176 must re-apply after rollback');
+    await assert0176Indexes(true, '0176 re-UP');
+    console.log('  PASS  Migration 0176 UP/idempotent/DOWN/re-UP verified standard invoice idempotency index');
+
+    console.log('ALL REAL POSTGRESQL MIGRATION 0172–0176 ACCEPTANCE CHECKS PASSED.');
   } finally {
     client.release();
     await pool.end();

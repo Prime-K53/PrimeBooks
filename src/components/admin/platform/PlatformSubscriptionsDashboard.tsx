@@ -50,6 +50,9 @@ export const PlatformSubscriptionsDashboard: React.FC = () => {
   const [plansError, setPlansError] = useState<string | null>(null);
 
   const [tenantStatusFilter, setTenantStatusFilter] = useState('');
+  const [paymentSubTab, setPaymentSubTab] = useState<'pending' | 'history' | 'invoices'>('pending');
+  const [invoiceEligibilityFilter, setInvoiceEligibilityFilter] = useState<'all' | 'ineligible'>('all');
+  const [paymentJumpNonce, setPaymentJumpNonce] = useState(0);
   const [refreshTick, setRefreshTick] = useState(0);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
@@ -155,6 +158,20 @@ export const PlatformSubscriptionsDashboard: React.FC = () => {
   const handleJumpToTenants = useCallback((statusFilter = '') => {
     setTenantStatusFilter(statusFilter);
     setActiveTab('platform-tenants');
+  }, []);
+
+  const handleJumpToPayments = useCallback(() => {
+    setPaymentSubTab('pending');
+    setInvoiceEligibilityFilter('all');
+    setPaymentJumpNonce(n => n + 1);
+    setActiveTab('platform-payments');
+  }, []);
+
+  const handleJumpToInvoices = useCallback((eligibility: 'all' | 'ineligible' = 'all') => {
+    setPaymentSubTab('invoices');
+    setInvoiceEligibilityFilter(eligibility);
+    setPaymentJumpNonce(n => n + 1);
+    setActiveTab('platform-payments');
   }, []);
 
   if (accessState === 'checking') {
@@ -336,7 +353,8 @@ export const PlatformSubscriptionsDashboard: React.FC = () => {
           onRetry={() => void loadOverview(expiringWindowDays, false)}
           onInspectCompany={id => handleOpenCompanyDetail(id, null)}
           onJumpToTenants={handleJumpToTenants}
-          onJumpToPayments={() => setActiveTab('platform-payments')}
+          onJumpToPayments={handleJumpToPayments}
+          onJumpToInvoices={handleJumpToInvoices}
           onJumpToPlans={() => setActiveTab('platform-plans')}
         />
       )}
@@ -364,6 +382,9 @@ export const PlatformSubscriptionsDashboard: React.FC = () => {
       {activeTab === 'platform-payments' && (
         <PlatformPaymentsSection
           refreshTick={refreshTick}
+          initialSubTab={paymentSubTab}
+          initialInvoiceEligibility={invoiceEligibilityFilter}
+          jumpNonce={paymentJumpNonce}
           onPaymentDecided={handleDataMutated}
         />
       )}

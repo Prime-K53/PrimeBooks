@@ -214,14 +214,20 @@ async function main() {
     const evidenceA = await insertStoredFile(db, companyA, ownerA, 'receipt-a.pdf');
     const evidenceB = await insertStoredFile(db, companyB, ownerB, 'receipt-b.pdf');
 
-    const makeInvoice = async (companyId: number, subtotal: string, planSlug = 'silver', createdBy = ownerA) => {
+    const makeInvoice = async (
+      companyId: number,
+      subtotal: string,
+      planSlug = 'silver',
+      createdBy = ownerA,
+      invoiceType: 'new' | 'renewal' | 'upgrade_proration' = 'new'
+    ) => {
       return db.withSystemDb(async tx => {
         const sub = await getCompanySubscription(tx, companyId);
         const plan = await getPlanBySlug(tx, planSlug);
         return createSubscriptionInvoice(tx, {
           companyId,
           subscriptionId: sub!.id,
-          invoiceType: 'new',
+          invoiceType,
           planId: plan!.id,
           billingCycle: 'monthly',
           subtotal,
@@ -530,7 +536,7 @@ async function main() {
 
     // #7: Two different payment references cannot settle the same invoice (service + DB constraint)
     await test('#7: Two different payment references cannot settle the same invoice (app & DB constraint)', async () => {
-      const inv = await makeInvoice(companyA, '60000.00', 'silver');
+      const inv = await makeInvoice(companyA, '60000.00', 'silver', ownerA, 'renewal');
       const invId = Number(inv.id);
       const p1 = await reqJson(baseUrl, 'POST', '/api/subscriptions/payments', {
         token: tokenA,
@@ -546,10 +552,11 @@ async function main() {
       assert.equal(p2.json.code, 'PAYMENT_ALREADY_PENDING');
 
       // Direct DB check: partial unique index blocks second approved row for same invoice
-      await reqJson(baseUrl, 'POST', `/api/platform/payments/${p1.json.payment.id}/verify`, {
+      const approveP1 = await reqJson(baseUrl, 'POST', `/api/platform/payments/${p1.json.payment.id}/verify`, {
         token: superToken,
         body: { decision: 'approve' },
       });
+      assert.equal(approveP1.status, 200, JSON.stringify(approveP1.json));
       await assert.rejects(
         () =>
           db.withSystemDb(async tx => {
@@ -568,7 +575,7 @@ async function main() {
 
     // #9: Concurrent duplicate references return HTTP 409 (never HTTP 500)
     await test('#9: Concurrent duplicate payment references return 201 + 409 (never 500)', async () => {
-      const inv1 = await makeInvoice(companyA, '40000.00', 'silver');
+      const inv1 = await makeInvoice(companyA, '40000.00', 'silver', ownerA, 'renewal');
       const inv2 = await makeInvoice(companyB, '40000.00', 'silver', ownerB);
       const tokenB = (
         await reqJson(baseUrl, 'POST', '/api/auth/login', {
@@ -594,7 +601,7 @@ async function main() {
 
     // #16: Failed subscription activation rolls back invoice settlement and payment approval
     await test('#16: Failed subscription activation rolls back invoice settlement and payment approval atomically', async () => {
-      const inv = await makeInvoice(companyA, '75000.00', 'gold');
+      const inv = await makeInvoice(companyA, '75000.00', 'silver', ownerA, 'renewal');
       const invId = Number(inv.id);
       const subBefore = await db.withSystemDb(tx => getCompanySubscription(tx, companyA));
 
@@ -664,7 +671,17 @@ async function main() {
 
     // #17: Failed invoice settlement does not activate the subscription
     await test('#17: Failed invoice settlement rolls back payment approval and does not activate subscription', async () => {
-      const inv = await makeInvoice(companyA, '95000.00', 'gold');
+      await db.withSystemDb(tx =>
+        tx.query(
+          `UPDATE subscriptions
+              SET status = 'active',
+                  current_period_start = NOW() - INTERVAL '10 days',
+                  current_period_end = NOW() + INTERVAL '20 days'
+            WHERE company_id = $1`,
+          [companyA]
+        )
+      );
+      const inv = await makeInvoice(companyA, '95000.00', 'gold', ownerA, 'upgrade_proration');
       const invId = Number(inv.id);
       const subBefore = await db.withSystemDb(tx => getCompanySubscription(tx, companyA));
 
@@ -757,7 +774,7 @@ async function main() {
 
     // Phase 2B-1.2: Defect A & Defect B (advisory-lock concurrent replay, full fingerprint, legacy NULL fallback, blank header)
     await test('Phase 2B-1.2: Complete idempotency fingerprint, CRLF/method normalization, legacy fallback, concurrent same-key replay & blank header', async () => {
-      const inv = await makeInvoice(companyA, '62000.00', 'silver');
+      const inv = await makeInvoice(companyA, '62000.00', 'silver', ownerA, 'renewal');
       const invId = Number(inv.id);
       const file1 = await insertStoredFile(db, companyA, ownerA, 'idem-receipt-1.pdf');
       const file2 = await insertStoredFile(db, companyA, ownerA, 'idem-receipt-2.pdf');

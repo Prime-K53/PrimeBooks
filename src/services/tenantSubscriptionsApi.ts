@@ -100,6 +100,25 @@ export interface TenantSubscriptionUsage {
   primeAiTotalTokens: number;
 }
 
+export interface TenantPlanTransitionOption {
+  planId: number;
+  planSlug: string;
+  billingCycle: 'monthly' | 'annual';
+  action: 'new' | 'renewal' | 'upgrade_proration' | 'downgrade' | 'none';
+  label: string;
+  allowed: boolean;
+  requiresPayment: boolean;
+  effectiveTiming: string;
+  code?: string;
+  reason?: string;
+}
+
+export interface TenantInvoicePaymentEligibility {
+  allowed: boolean;
+  code?: string;
+  reason?: string;
+}
+
 export interface TenantCurrentSubscriptionResponse {
   classification: 'test_demo' | 'production';
   isTestDemo: boolean;
@@ -115,6 +134,7 @@ export interface TenantCurrentSubscriptionResponse {
   features: string[];
   activeAddons: string[];
   subscription: TenantSubscriptionRecord | null;
+  planTransitions?: TenantPlanTransitionOption[];
   authority: TenantSubscriptionAuthority;
   usage: TenantSubscriptionUsage;
 }
@@ -142,7 +162,7 @@ export interface TenantInvoiceRow {
   subtotal: string;
   proration_credit: string;
   total_amount: string;
-  status: 'open' | 'pending_verification' | 'paid' | 'void' | 'cancelled' | string;
+  status: 'open' | 'pending_verification' | 'paid' | 'rejected' | 'void' | 'cancelled' | string;
   period_start: string | null;
   period_end: string | null;
   due_at: string | null;
@@ -152,6 +172,7 @@ export interface TenantInvoiceRow {
   updated_at: string;
   plan_slug: string | null;
   plan_display_name: string | null;
+  paymentEligibility?: TenantInvoicePaymentEligibility;
 }
 
 export interface TenantPaymentRow {

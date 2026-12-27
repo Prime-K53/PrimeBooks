@@ -25,6 +25,7 @@ interface PlatformOverviewSectionProps {
   onInspectCompany: (companyId: number) => void;
   onJumpToTenants: (statusFilter?: string) => void;
   onJumpToPayments: () => void;
+  onJumpToInvoices?: (eligibility?: 'all' | 'ineligible') => void;
   onJumpToPlans: () => void;
 }
 
@@ -53,6 +54,7 @@ export const PlatformOverviewSection: React.FC<PlatformOverviewSectionProps> = (
   onInspectCompany,
   onJumpToTenants,
   onJumpToPayments,
+  onJumpToInvoices,
   onJumpToPlans,
 }) => {
   if (error && !overview) {
@@ -83,8 +85,16 @@ export const PlatformOverviewSection: React.FC<PlatformOverviewSectionProps> = (
     );
   }
 
-  const { totals, outstandingInvoices, payments, planDistribution, expiringSoon } = overview;
+  const { totals, outstandingInvoices, payments, planDistribution, expiringSoon, launchReadiness } = overview;
   const maxPlanTenants = Math.max(1, ...planDistribution.map(p => p.tenantCount));
+  const unpricedCount = launchReadiness?.unpricedActivePlansCount ?? 0;
+  const ineligibleOpenCount = launchReadiness?.ineligibleOpenInvoicesCount ?? 0;
+  const restrictedTenantsCount = totals.suspendedSubscriptions + totals.readOnlySubscriptions;
+  const hasAlerts =
+    unpricedCount > 0 ||
+    ineligibleOpenCount > 0 ||
+    payments.pendingVerificationCount > 0 ||
+    restrictedTenantsCount > 0;
 
   const kpis: KpiItem[] = [
     {
@@ -138,7 +148,7 @@ export const PlatformOverviewSection: React.FC<PlatformOverviewSectionProps> = (
       value: outstandingInvoices.totalCount,
       detail: `${formatMoneyString(outstandingInvoices.outstandingAmount, outstandingInvoices.currency)} (${outstandingInvoices.openCount} open)`,
       tone: outstandingInvoices.totalCount > 0 ? 'warning' : 'default',
-      onClick: onJumpToPayments,
+      onClick: () => (onJumpToInvoices ? onJumpToInvoices('all') : onJumpToPayments()),
     },
   ];
 
@@ -151,6 +161,70 @@ export const PlatformOverviewSection: React.FC<PlatformOverviewSectionProps> = (
           onRetry={onRetry}
           retryLabel="Retry refresh"
         />
+      )}
+
+      {hasAlerts && (
+        <div
+          role="region"
+          aria-label="Launch readiness and billing alerts"
+          className="space-y-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 dark:border-amber-500/30 dark:bg-amber-500/10"
+        >
+          <div className="text-caption font-semibold text-amber-950 dark:text-amber-100">
+            Launch readiness &amp; action alerts
+          </div>
+          <div className="space-y-2">
+            {unpricedCount > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200/80 bg-white/80 px-3 py-2 text-caption text-slate-800 dark:border-amber-500/20 dark:bg-slate-900/60 dark:text-slate-200">
+                <span>
+                  <strong>{unpricedCount} active plan{unpricedCount === 1 ? '' : 's'}</strong> still have placeholder (0.00) pricing.
+                </span>
+                <Button variant="secondary" size="sm" onClick={onJumpToPlans}>
+                  Configure pricing
+                </Button>
+              </div>
+            )}
+            {ineligibleOpenCount > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200/80 bg-white/80 px-3 py-2 text-caption text-slate-800 dark:border-rose-500/30 dark:bg-slate-900/60 dark:text-slate-200">
+                <span>
+                  <strong>{ineligibleOpenCount} open invoice{ineligibleOpenCount === 1 ? '' : 's'}</strong> are currently ineligible for activation and should be reviewed or voided.
+                </span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => (onJumpToInvoices ? onJumpToInvoices('ineligible') : onJumpToPayments())}
+                >
+                  Review ineligible invoices
+                </Button>
+              </div>
+            )}
+            {payments.pendingVerificationCount > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200/80 bg-white/80 px-3 py-2 text-caption text-slate-800 dark:border-amber-500/20 dark:bg-slate-900/60 dark:text-slate-200">
+                <span>
+                  <strong>{payments.pendingVerificationCount} manual payment{payments.pendingVerificationCount === 1 ? '' : 's'}</strong> awaiting verification ({formatMoneyString(payments.pendingAmount, outstandingInvoices.currency)}).
+                </span>
+                <Button variant="secondary" size="sm" onClick={onJumpToPayments}>
+                  Review payments
+                </Button>
+              </div>
+            )}
+            {restrictedTenantsCount > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white/80 px-3 py-2 text-caption text-slate-800 dark:border-white/10 dark:bg-slate-900/60 dark:text-slate-200">
+                <span>
+                  <strong>{restrictedTenantsCount} tenant{restrictedTenantsCount === 1 ? '' : 's'}</strong> currently restricted ({totals.suspendedSubscriptions} suspended, {totals.readOnlySubscriptions} read-only).
+                </span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() =>
+                    onJumpToTenants(totals.suspendedSubscriptions > 0 ? 'suspended' : 'read_only')
+                  }
+                >
+                  View tenants
+                </Button>
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {/* Compact single-elevation KPI grid with hairline dividers */}

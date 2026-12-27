@@ -36,7 +36,10 @@ import {
 } from '../common/ui';
 import { TenantSubscriptionOverviewSection } from './TenantSubscriptionOverviewSection';
 import { TenantPlansSection } from './TenantPlansSection';
-import { TenantBillingWorkspaceSection } from './TenantBillingWorkspaceSection';
+import {
+  TenantBillingWorkspaceSection,
+  type TenantBillingAlertSummary,
+} from './TenantBillingWorkspaceSection';
 import { extractTenantApiError, formatShortDate } from './tenantSubscriptionHelpers';
 
 type TenantBillingTab = 'tenant-sub-overview' | 'tenant-sub-plans' | 'tenant-sub-billing';
@@ -89,6 +92,7 @@ export const TenantBillingPage: React.FC<TenantBillingPageProps> = ({ embedded =
   const [errorStatus, setErrorStatus] = useState<number | undefined>(undefined);
   const [banner, setBanner] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [billingSummary, setBillingSummary] = useState<TenantBillingAlertSummary | null>(null);
 
   // Owner-only cancel-at-period-end confirmation modal
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -127,6 +131,58 @@ export const TenantBillingPage: React.FC<TenantBillingPageProps> = ({ embedded =
       ]);
       setCurrent(curRes);
       setPlans(plansRes.plans);
+      if (curRes.authority.canManageBilling) {
+        const [invRes, payRes] = await Promise.all([
+          tenantSubscriptionsApi.listInvoices().catch(() => null),
+          tenantSubscriptionsApi.listPayments().catch(() => null),
+        ]);
+        if (invRes) {
+          const rejByInv = new Map<number, string>();
+          if (payRes) {
+            const sortedRej = [...payRes.payments]
+              .filter(p => p.status === 'rejected')
+              .sort((a, b) => {
+                const at = new Date(a.verified_at || a.submitted_at || 0).getTime();
+                const bt = new Date(b.verified_at || b.submitted_at || 0).getTime();
+                if (bt !== at) return bt - at;
+                return b.id - a.id;
+              });
+            for (const p of sortedRej) {
+              if (!rejByInv.has(p.invoice_id) && p.rejection_reason) {
+                rejByInv.set(p.invoice_id, p.rejection_reason);
+              }
+            }
+          }
+          let openCount = 0;
+          let rejectedCount = 0;
+          let pendingVerificationCount = 0;
+          let ineligibleOpenCount = 0;
+          let latestRejectionReason: string | null = null;
+          for (const inv of invRes.invoices) {
+            if (inv.status === 'open') {
+              openCount += 1;
+              if (inv.paymentEligibility && !inv.paymentEligibility.allowed) ineligibleOpenCount += 1;
+            } else if (inv.status === 'rejected') {
+              rejectedCount += 1;
+              if (inv.paymentEligibility && !inv.paymentEligibility.allowed) ineligibleOpenCount += 1;
+              if (!latestRejectionReason && rejByInv.has(inv.id)) {
+                latestRejectionReason = rejByInv.get(inv.id) || null;
+              }
+            } else if (inv.status === 'pending_verification') {
+              pendingVerificationCount += 1;
+            }
+          }
+          setBillingSummary({
+            openCount,
+            rejectedCount,
+            pendingVerificationCount,
+            ineligibleOpenCount,
+            latestRejectionReason,
+          });
+        }
+      } else {
+        setBillingSummary(null);
+      }
     } catch (err) {
       const info = extractTenantApiError(err);
       setError(info.code ? `${info.message} (${info.code})` : info.message);
@@ -237,6 +293,141 @@ export const TenantBillingPage: React.FC<TenantBillingPageProps> = ({ embedded =
           />
         )}
 
+        {(() => {
+          const alerts: Array<{
+            key: string;
+            tone: 'error' | 'warning' | 'info';
+            text: React.ReactNode;
+            actionLabel?: string;
+            onAction?: () => void;
+          }> = [];
+
+          if (current.status === 'suspended') {
+            alerts.push({
+              key: 'status-suspended',
+              tone: 'error',
+              text: (
+                <>
+                  <strong>Subscription suspended.</strong> Contact support to restore access. Self-service payment submission is paused while suspended.
+                </>
+              ),
+            });
+          } else if (current.status === 'read_only') {
+            alerts.push({
+              key: 'status-readonly',
+              tone: 'error',
+              text: (
+                <>
+                  <strong>Workspace is in read-only mode.</strong> Renew or start a new subscription to restore full editing access.
+                </>
+              ),
+              actionLabel: 'Choose a plan',
+              onAction: () => setActiveTab('tenant-sub-plans'),
+            });
+          } else if (current.status === 'grace') {
+            alerts.push({
+              key: 'status-grace',
+              tone: 'warning',
+              text: (
+                <>
+                  <strong>Grace period active.</strong> Renew before{' '}
+                  {formatShortDate(current.graceEndsAt ?? current.currentPeriodEnd)} to avoid read-only mode.
+                </>
+              ),
+              actionLabel: 'View invoices',
+              onAction: () => setActiveTab('tenant-sub-billing'),
+            });
+          } else if (current.status === 'trial' && current.trialEndsAt) {
+            const msLeft = new Date(current.trialEndsAt).getTime() - Date.now();
+            const daysLeft = Math.ceil(msLeft / (1000 * 60 * 60 * 24));
+            if (daysLeft <= 7 && daysLeft >= 0) {
+              alerts.push({
+                key: 'trial-ending',
+                tone: 'warning',
+                text: (
+                  <>
+                    <strong>Trial ends in {daysLeft} day{daysLeft === 1 ? '' : 's'}</strong> ({formatShortDate(current.trialEndsAt)}). Select a plan to continue uninterrupted access.
+                  </>
+                ),
+                actionLabel: 'View plans',
+                onAction: () => setActiveTab('tenant-sub-plans'),
+              });
+            }
+          }
+
+          if (billingSummary) {
+            if (billingSummary.rejectedCount > 0) {
+              alerts.push({
+                key: 'rejected-payments',
+                tone: 'error',
+                text: (
+                  <>
+                    <strong>
+                      {billingSummary.rejectedCount} payment{billingSummary.rejectedCount === 1 ? '' : 's'} rejected
+                    </strong>
+                    {billingSummary.latestRejectionReason
+                      ? ` — ${billingSummary.latestRejectionReason}`
+                      : ' — review the reason and resubmit your payment proof.'}
+                  </>
+                ),
+                actionLabel: 'Resubmit payment',
+                onAction: () => setActiveTab('tenant-sub-billing'),
+              });
+            }
+            if (billingSummary.ineligibleOpenCount > 0) {
+              alerts.push({
+                key: 'ineligible-invoices',
+                tone: 'warning',
+                text: (
+                  <>
+                    <strong>
+                      {billingSummary.ineligibleOpenCount} open invoice{billingSummary.ineligibleOpenCount === 1 ? '' : 's'} cannot be paid right now.
+                    </strong>{' '}
+                    Create a fresh eligible request or contact support to void stale invoices.
+                  </>
+                ),
+                actionLabel: 'View invoices',
+                onAction: () => setActiveTab('tenant-sub-billing'),
+              });
+            }
+            if (billingSummary.openCount > 0 && billingSummary.openCount > billingSummary.ineligibleOpenCount) {
+              const payableCount = billingSummary.openCount - billingSummary.ineligibleOpenCount;
+              alerts.push({
+                key: 'open-payable-invoices',
+                tone: 'info',
+                text: (
+                  <>
+                    <strong>
+                      {payableCount} open invoice{payableCount === 1 ? '' : 's'} awaiting payment proof.
+                    </strong>{' '}
+                    Submit your bank transfer or mobile-money reference for verification.
+                  </>
+                ),
+                actionLabel: 'Open billing',
+                onAction: () => setActiveTab('tenant-sub-billing'),
+              });
+            }
+          }
+
+          if (alerts.length === 0) return null;
+          return (
+            <div role="region" aria-label="Billing alerts" className="space-y-2">
+              {alerts.map(alert => (
+                <InlineAlert key={alert.key} tone={alert.tone}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-caption">{alert.text}</span>
+                    {alert.actionLabel && alert.onAction && (
+                      <Button variant="secondary" size="sm" onClick={alert.onAction}>
+                        {alert.actionLabel}
+                      </Button>
+                    )}
+                  </div>
+                </InlineAlert>
+              ))}
+            </div>
+          );
+        })()}
+
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Tabs<TenantBillingTab>
             ariaLabel="Subscription and billing sections"
@@ -302,6 +493,7 @@ export const TenantBillingPage: React.FC<TenantBillingPageProps> = ({ embedded =
             current={current}
             refreshTick={refreshTick}
             onPaymentSubmitted={msg => handleMutated(msg)}
+            onBillingSummary={setBillingSummary}
           />
         )}
 

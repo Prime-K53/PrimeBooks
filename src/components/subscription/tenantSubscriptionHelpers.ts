@@ -200,6 +200,8 @@ export function getInvoiceStatusMeta(status: string): { label: string; tone: Ton
       return { label: 'Submitted for verification', tone: 'info' };
     case 'paid':
       return { label: 'Paid invoice', tone: 'success' };
+    case 'rejected':
+      return { label: 'Payment rejected', tone: 'danger' };
     case 'void':
       return { label: 'Void', tone: 'neutral' };
     case 'cancelled':
@@ -320,9 +322,90 @@ function planGrantsMoreFeatures(
   return false;
 }
 
+export const MONTHLY_TO_ANNUAL_DISABLED_REASON =
+  'Switching from monthly to annual billing is not currently available for existing subscriptions. Contact support if you need to change your billing cycle.';
+
+export const ANNUAL_TO_MONTHLY_MIDTERM_DISABLED_REASON =
+  'Switching from annual to monthly billing is not allowed mid-term. Your annual plan remains active until the end of the current paid period.';
+
+export function isMonthlyToAnnualSwitchDisabled(params: {
+  status: string | null | undefined;
+  currentBillingCycle: string | null | undefined;
+  targetBillingCycle: string | null | undefined;
+  invoiceType?: string | null;
+}): boolean {
+  if (params.status === 'trial') return false;
+  if (
+    params.invoiceType === 'new' &&
+    (params.status === 'cancelled' || params.status === 'read_only')
+  ) {
+    return false;
+  }
+  return (
+    String(params.currentBillingCycle || '').trim().toLowerCase() === 'monthly' &&
+    String(params.targetBillingCycle || '').trim().toLowerCase() === 'annual'
+  );
+}
+
+export function isAnnualToMonthlyMidTermDisabled(params: {
+  status: string | null | undefined;
+  currentBillingCycle: string | null | undefined;
+  targetBillingCycle: string | null | undefined;
+}): boolean {
+  return (
+    (params.status === 'active' || params.status === 'grace') &&
+    String(params.currentBillingCycle || '').trim().toLowerCase() === 'annual' &&
+    String(params.targetBillingCycle || '').trim().toLowerCase() === 'monthly'
+  );
+}
+
+/**
+ * Prefers server-computed eligibility (`current.planTransitions`) returned by
+ * `/api/subscriptions/current` so UI decisions always match server enforcement.
+ * Falls back to `classifyPlanOption` only when server transitions are omitted.
+ */
+export function resolvePlanOption(params: {
+  current: TenantCurrentSubscriptionResponse;
+  currentPlan: TenantPublicPlan | null;
+  targetPlan: TenantPublicPlan;
+  targetCycle: 'monthly' | 'annual';
+}): PlanTransitionOption {
+  const serverList = params.current.planTransitions;
+  if (Array.isArray(serverList) && serverList.length > 0) {
+    const matched = serverList.find(
+      item =>
+        (item.planId === params.targetPlan.id || item.planSlug === params.targetPlan.slug) &&
+        item.billingCycle === params.targetCycle
+    );
+    if (matched) {
+      let kind: PlanActionKind;
+      if (matched.allowed) {
+        kind = matched.action === 'none' ? 'blocked' : matched.action;
+      } else if (matched.code === 'PLAN_INACTIVE') {
+        kind = 'inactive';
+      } else if (matched.code === 'QUOTE_ONLY_PLAN') {
+        kind = 'quote_only';
+      } else if (matched.code === 'PLAN_PRICE_NOT_CONFIGURED') {
+        kind = 'price_unconfigured';
+      } else {
+        kind = 'blocked';
+      }
+      return {
+        kind,
+        label: matched.label,
+        allowed: matched.allowed,
+        requiresPayment: matched.requiresPayment,
+        effectiveTiming: matched.effectiveTiming,
+        reason: matched.reason,
+      };
+    }
+  }
+  return classifyPlanOption(params);
+}
+
 /**
  * Mirrors server-side eligibility checks (`evaluatePlanTransitionEligibility`)
- * strictly for UI guidance. Backend enforcement remains authoritative.
+ * strictly as a fallback for UI guidance. Backend enforcement remains authoritative.
  */
 export function classifyPlanOption(params: {
   current: TenantCurrentSubscriptionResponse;
@@ -390,10 +473,46 @@ export function classifyPlanOption(params: {
     };
   }
 
+  const isCancelledOrReadOnly = status === 'cancelled' || status === 'read_only';
   const targetPrice = targetCycle === 'annual' ? targetPlan.annualPrice : targetPlan.monthlyPrice;
   const targetPriceCents = parseMoneyCentsSafe(targetPrice) ?? 0n;
   const isSamePlanAndCycle =
     currentPlan?.id === targetPlan.id && currentCycle === targetCycle;
+
+  if (
+    isAnnualToMonthlyMidTermDisabled({
+      status,
+      currentBillingCycle: currentCycle,
+      targetBillingCycle: targetCycle,
+    })
+  ) {
+    return {
+      kind: 'blocked',
+      label: 'Unavailable',
+      allowed: false,
+      requiresPayment: false,
+      effectiveTiming: 'Not eligible',
+      reason: ANNUAL_TO_MONTHLY_MIDTERM_DISABLED_REASON,
+    };
+  }
+
+  if (
+    !isCancelledOrReadOnly &&
+    isMonthlyToAnnualSwitchDisabled({
+      status,
+      currentBillingCycle: currentCycle,
+      targetBillingCycle: targetCycle,
+    })
+  ) {
+    return {
+      kind: 'blocked',
+      label: 'Unavailable',
+      allowed: false,
+      requiresPayment: false,
+      effectiveTiming: 'Not eligible',
+      reason: MONTHLY_TO_ANNUAL_DISABLED_REASON,
+    };
+  }
 
   if (status === 'trial') {
     if (isPriceConfigured(targetPrice)) {
@@ -435,6 +554,27 @@ export function classifyPlanOption(params: {
     };
   }
 
+  // Cancelled / read_only customers may start a new monthly or annual subscription (never a free downgrade).
+  if (isCancelledOrReadOnly) {
+    if (!isPriceConfigured(targetPrice)) {
+      return {
+        kind: 'price_unconfigured',
+        label: 'Pricing pending',
+        allowed: false,
+        requiresPayment: true,
+        effectiveTiming: 'Unavailable until commercial pricing is configured',
+        reason: 'Self-service checkout requires a configured non-zero plan price.',
+      };
+    }
+    return {
+      kind: 'new',
+      label: targetCycle === 'annual' ? 'Start annual subscription' : 'Request subscription',
+      allowed: true,
+      requiresPayment: true,
+      effectiveTiming: 'Activates after payment is submitted and verified',
+    };
+  }
+
   const currentCycleCents = parseMoneyCentsSafe(
     currentPlan
       ? currentCycle === 'annual'
@@ -443,11 +583,11 @@ export function classifyPlanOption(params: {
       : '0.00'
   ) ?? 0n;
 
-  const isHigherTier = currentPlan
-    ? targetPlan.sortOrder > currentPlan.sortOrder || targetPriceCents > currentCycleCents
+  const isHigherSortOrder = currentPlan
+    ? targetPlan.sortOrder > currentPlan.sortOrder
     : true;
 
-  if (isHigherTier) {
+  if (isHigherSortOrder) {
     if (!isPriceConfigured(targetPrice)) {
       return {
         kind: 'price_unconfigured',
@@ -458,13 +598,14 @@ export function classifyPlanOption(params: {
         reason: 'Self-service upgrade requires a configured non-zero plan price.',
       };
     }
-    if (status === 'cancelled') {
+    if (targetPriceCents <= currentCycleCents) {
       return {
-        kind: 'new',
-        label: 'Request subscription',
-        allowed: true,
-        requiresPayment: true,
-        effectiveTiming: 'Activates after payment verification',
+        kind: 'blocked',
+        label: 'Not eligible',
+        allowed: false,
+        requiresPayment: false,
+        effectiveTiming: 'Blocked',
+        reason: 'Upgrade proration requires a strictly higher-priced plan or billing cycle.',
       };
     }
     return {
@@ -476,15 +617,19 @@ export function classifyPlanOption(params: {
     };
   }
 
-  // Lower tier — check downgrade eligibility rules
-  if (status === 'cancelled') {
+  // Same or lower sortOrder — check downgrade eligibility rules
+  if (
+    currentPlan &&
+    targetPlan.sortOrder === currentPlan.sortOrder &&
+    targetPriceCents > currentCycleCents
+  ) {
     return {
       kind: 'blocked',
-      label: 'Cancelled',
+      label: 'Not eligible',
       allowed: false,
       requiresPayment: false,
-      effectiveTiming: 'Not eligible',
-      reason: 'Scheduled downgrades cannot be created on cancelled subscriptions.',
+      effectiveTiming: 'Blocked',
+      reason: 'Upgrades require a higher-tier plan than your current subscription.',
     };
   }
   if (

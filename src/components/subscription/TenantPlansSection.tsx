@@ -19,13 +19,15 @@ import {
   StatusBadge,
 } from '../common/ui';
 import {
-  classifyPlanOption,
   extractTenantApiError,
   formatEntitlementLabel,
   formatLimitNumber,
   formatMoneyStrict,
   formatPlanPrice,
   formatShortDate,
+  isMonthlyToAnnualSwitchDisabled,
+  MONTHLY_TO_ANNUAL_DISABLED_REASON,
+  resolvePlanOption,
   type PlanTransitionOption,
 } from './tenantSubscriptionHelpers';
 
@@ -63,6 +65,17 @@ export const TenantPlansSection: React.FC<TenantPlansSectionProps> = ({
   const confirmCheckId = useId();
 
   const canManage = current.authority.canManageBilling;
+  const canStartNewAnnual =
+    current.status === 'cancelled' || current.status === 'read_only';
+  const annualSwitchDisabled =
+    Boolean(current.subscription) &&
+    !canStartNewAnnual &&
+    isMonthlyToAnnualSwitchDisabled({
+      status: current.status,
+      currentBillingCycle: current.subscription?.billingCycle,
+      targetBillingCycle: 'annual',
+    });
+  const effectiveCycle: 'monthly' | 'annual' = annualSwitchDisabled ? 'monthly' : cycle;
   const activePlans = useMemo(() => plans.filter(p => p.isActive), [plans]);
   const currentPlan = useMemo(
     () =>
@@ -89,7 +102,7 @@ export const TenantPlansSection: React.FC<TenantPlansSectionProps> = ({
     option: PlanTransitionOption,
     mode: PendingPlanAction['mode']
   ) => {
-    setPendingAction({ plan, cycle, option, mode });
+    setPendingAction({ plan, cycle: effectiveCycle, option, mode });
     setConfirmed(false);
     setActionError(null);
     setQuote(null);
@@ -100,7 +113,7 @@ export const TenantPlansSection: React.FC<TenantPlansSectionProps> = ({
     if (mode === 'upgrade_proration') {
       setQuoteLoading(true);
       try {
-        const res = await tenantSubscriptionsApi.getUpgradeQuote(plan.slug, cycle);
+        const res = await tenantSubscriptionsApi.getUpgradeQuote(plan.slug, effectiveCycle);
         setQuote(res);
       } catch (err) {
         const info = extractTenantApiError(err);
@@ -186,6 +199,12 @@ export const TenantPlansSection: React.FC<TenantPlansSectionProps> = ({
         </InlineAlert>
       )}
 
+      {annualSwitchDisabled && (
+        <InlineAlert tone="info">
+          <strong>Annual switching unavailable.</strong> {MONTHLY_TO_ANNUAL_DISABLED_REASON}
+        </InlineAlert>
+      )}
+
       {/* Cycle toggle */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -205,7 +224,7 @@ export const TenantPlansSection: React.FC<TenantPlansSectionProps> = ({
             type="button"
             onClick={() => setCycle('monthly')}
             className={`rounded-md px-3 py-1 font-semibold transition-colors ${
-              cycle === 'monthly'
+              effectiveCycle === 'monthly'
                 ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
             }`}
@@ -214,11 +233,17 @@ export const TenantPlansSection: React.FC<TenantPlansSectionProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setCycle('annual')}
+            disabled={annualSwitchDisabled}
+            title={annualSwitchDisabled ? MONTHLY_TO_ANNUAL_DISABLED_REASON : undefined}
+            onClick={() => {
+              if (!annualSwitchDisabled) setCycle('annual');
+            }}
             className={`rounded-md px-3 py-1 font-semibold transition-colors ${
-              cycle === 'annual'
-                ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
-                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+              annualSwitchDisabled
+                ? 'cursor-not-allowed text-slate-400 dark:text-slate-600'
+                : effectiveCycle === 'annual'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
             }`}
           >
             Annual
@@ -233,12 +258,12 @@ export const TenantPlansSection: React.FC<TenantPlansSectionProps> = ({
           const isTrialPreview =
             current.status === 'trial' &&
             current.subscription?.trialPreviewPlanId === plan.id;
-          const priceInfo = formatPlanPrice(plan, cycle);
-          const option = classifyPlanOption({
+          const priceInfo = formatPlanPrice(plan, effectiveCycle);
+          const option = resolvePlanOption({
             current,
             currentPlan,
             targetPlan: plan,
-            targetCycle: cycle,
+            targetCycle: effectiveCycle,
           });
           const canPreviewInTrial =
             canManage &&

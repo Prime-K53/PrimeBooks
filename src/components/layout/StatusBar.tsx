@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useAccounting } from '../../context/AccountingContext';
 import { useAuth } from '../../context/AuthContext';
+import { useEntitlements } from '../../context/EntitlementsContext';
 import {
   ACCOUNTING_UPDATED_EVENT,
   accountingApi,
@@ -34,6 +35,7 @@ export const StatusBar: React.FC = () => {
     activeFinancialYearId,
   } = useAccounting();
   const { activeCompany, hasPermission, user, isOfflineSession } = useAuth();
+  const { loaded: entitlementsLoaded, hasEntitlement } = useEntitlements();
   const currency = companyProfile.currency || 'K';
   const canVerify = hasPermission('reports:read');
 
@@ -44,7 +46,7 @@ export const StatusBar: React.FC = () => {
   const syncStatus = useOfflineSync(
     activeCompany?.id ?? null,
     user?.id ?? null,
-    Boolean(activeCompany?.id)
+    Boolean(activeCompany?.id) && entitlementsLoaded && hasEntitlement('sales.orders_pod')
   );
 
   const loadVerification = useCallback(async () => {

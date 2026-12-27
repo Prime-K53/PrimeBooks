@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Download, RefreshCw } from 'lucide-react';
 import {
   platformSubscriptionsApi,
+  type PlatformInvoiceRow,
   type PlatformPaymentRow,
   type SubscriptionAuditEventRow,
 } from '../../../services/platformSubscriptionsApi';
@@ -11,6 +12,7 @@ import {
   ErrorState,
   FormField,
   InlineAlert,
+  Input,
   LoadingState,
   ModalBody,
   ModalFooter,
@@ -30,32 +32,93 @@ import {
   moneyEqual,
 } from './subscriptionUiHelpers';
 
-type PaymentTab = 'pending' | 'history';
+export type PaymentTab = 'pending' | 'history' | 'invoices';
+
+const REJECTION_REASON_PRESETS = [
+  'Reference not found on bank/mobile-money statement',
+  'Amount does not match invoice total',
+  'Unreadable or invalid payment receipt',
+  'Duplicate payment reference already used',
+  'Invoice is no longer eligible for activation',
+];
+
+const PAYMENT_METHOD_OPTIONS = [
+  { value: '', label: 'All methods' },
+  { value: 'bank_transfer', label: 'Bank transfer' },
+  { value: 'airtel_money', label: 'Airtel Money' },
+  { value: 'tnm_mpamba', label: 'TNM Mpamba' },
+  { value: 'cash_deposit', label: 'Cash deposit' },
+  { value: 'cheque', label: 'Cheque' },
+  { value: 'other', label: 'Other' },
+];
 
 interface PlatformPaymentsSectionProps {
   refreshTick: number;
+  initialSubTab?: PaymentTab;
+  initialInvoiceEligibility?: 'all' | 'ineligible';
+  jumpNonce?: number;
   onPaymentDecided: (message: string) => void;
+}
+
+function invoiceStatusTone(status: string): 'success' | 'warning' | 'danger' | 'info' | 'neutral' {
+  switch (status) {
+    case 'paid':
+      return 'success';
+    case 'open':
+      return 'info';
+    case 'pending_verification':
+      return 'warning';
+    case 'rejected':
+      return 'danger';
+    case 'void':
+    case 'cancelled':
+    default:
+      return 'neutral';
+  }
 }
 
 export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = ({
   refreshTick,
+  initialSubTab = 'pending',
+  initialInvoiceEligibility = 'all',
+  jumpNonce = 0,
   onPaymentDecided,
 }) => {
-  const [subTab, setSubTab] = useState<PaymentTab>('pending');
+  const [subTab, setSubTab] = useState<PaymentTab>(initialSubTab);
+
+  // Pending payments state & filters
   const [pendingRows, setPendingRows] = useState<PlatformPaymentRow[]>([]);
   const [pendingTotal, setPendingTotal] = useState(0);
   const [pendingPage, setPendingPage] = useState(1);
+  const [pendingSearch, setPendingSearch] = useState('');
+  const [pendingMethod, setPendingMethod] = useState('');
+  const [pendingMismatchOnly, setPendingMismatchOnly] = useState(false);
   const [pendingLoading, setPendingLoading] = useState(true);
   const [pendingError, setPendingError] = useState<string | null>(null);
 
+  // Verification history state & filters
   const [historyRows, setHistoryRows] = useState<PlatformPaymentRow[]>([]);
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historyPage, setHistoryPage] = useState(1);
   const [historyStatusFilter, setHistoryStatusFilter] = useState<'approved' | 'rejected' | ''>('');
+  const [historyMethod, setHistoryMethod] = useState('');
+  const [historySearch, setHistorySearch] = useState('');
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
 
-  const [banner, setBanner] = useState<string | null>(null);
+  // Invoices audit & void state & filters
+  const [invoiceRows, setInvoiceRows] = useState<PlatformInvoiceRow[]>([]);
+  const [invoiceTotal, setInvoiceTotal] = useState(0);
+  const [invoicePage, setInvoicePage] = useState(1);
+  const [invoiceStatusFilter, setInvoiceStatusFilter] = useState('actionable');
+  const [invoiceTypeFilter, setInvoiceTypeFilter] = useState('');
+  const [invoiceEligibilityFilter, setInvoiceEligibilityFilter] = useState<'all' | 'eligible' | 'ineligible'>(
+    initialInvoiceEligibility
+  );
+  const [invoiceSearch, setInvoiceSearch] = useState('');
+  const [ineligibleOpenCount, setIneligibleOpenCount] = useState(0);
+  const [invoicesLoading, setInvoicesLoading] = useState(false);
+  const [invoicesError, setInvoicesError] = useState<string | null>(null);
 
   // Payment detail & verification modal
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -76,8 +139,27 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
   const [decisionBusy, setDecisionBusy] = useState(false);
   const decisionInFlightRef = useRef(false);
 
+  // Void invoice modal
+  const [voidTarget, setVoidTarget] = useState<PlatformInvoiceRow | null>(null);
+  const [voidReason, setVoidReason] = useState('');
+  const [voidConfirmed, setVoidConfirmed] = useState(false);
+  const [voidError, setVoidError] = useState<string | null>(null);
+  const [voidBusy, setVoidBusy] = useState(false);
+  const [voidIdempotencyKey, setVoidIdempotencyKey] = useState('');
+  const voidInFlightRef = useRef(false);
+
   const detailTitleId = useId();
   const decisionTitleId = useId();
+  const voidTitleId = useId();
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+    if (initialSubTab === 'invoices') {
+      setInvoiceEligibilityFilter(initialInvoiceEligibility);
+      setInvoiceStatusFilter('actionable');
+      setInvoicePage(1);
+    }
+  }, [initialSubTab, initialInvoiceEligibility, jumpNonce]);
 
   const loadPending = useCallback(async () => {
     setPendingLoading(true);
@@ -88,6 +170,9 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
         page: pendingPage,
         limit: 25,
         sortDir: 'asc',
+        paymentMethod: pendingMethod || undefined,
+        search: pendingSearch.trim() || undefined,
+        amountMismatch: pendingMismatchOnly || undefined,
       });
       setPendingRows(res.payments);
       setPendingTotal(res.pagination.total);
@@ -96,7 +181,7 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
     } finally {
       setPendingLoading(false);
     }
-  }, [pendingPage]);
+  }, [pendingPage, pendingMethod, pendingSearch, pendingMismatchOnly]);
 
   const loadHistory = useCallback(async () => {
     setHistoryLoading(true);
@@ -106,6 +191,8 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
         page: historyPage,
         limit: 25,
         status: historyStatusFilter,
+        paymentMethod: historyMethod || undefined,
+        search: historySearch.trim() || undefined,
       });
       setHistoryRows(res.history);
       setHistoryTotal(res.pagination.total);
@@ -114,7 +201,29 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
     } finally {
       setHistoryLoading(false);
     }
-  }, [historyPage, historyStatusFilter]);
+  }, [historyPage, historyStatusFilter, historyMethod, historySearch]);
+
+  const loadInvoices = useCallback(async () => {
+    setInvoicesLoading(true);
+    setInvoicesError(null);
+    try {
+      const res = await platformSubscriptionsApi.listInvoices({
+        page: invoicePage,
+        limit: 25,
+        status: invoiceStatusFilter || undefined,
+        invoiceType: invoiceTypeFilter || undefined,
+        eligibility: invoiceEligibilityFilter,
+        search: invoiceSearch.trim() || undefined,
+      });
+      setInvoiceRows(res.invoices);
+      setInvoiceTotal(res.pagination.total);
+      setIneligibleOpenCount(res.ineligibleOpenCount ?? 0);
+    } catch (err) {
+      setInvoicesError(extractApiErrorInfo(err).message);
+    } finally {
+      setInvoicesLoading(false);
+    }
+  }, [invoicePage, invoiceStatusFilter, invoiceTypeFilter, invoiceEligibilityFilter, invoiceSearch]);
 
   useEffect(() => {
     void loadPending();
@@ -125,6 +234,10 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
       void loadHistory();
     }
   }, [subTab, loadHistory, refreshTick]);
+
+  useEffect(() => {
+    void loadInvoices();
+  }, [loadInvoices, refreshTick]);
 
   const openPaymentDetail = async (submissionId: number) => {
     setSelectedId(submissionId);
@@ -193,11 +306,11 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
         decisionMode === 'approve'
           ? `Payment #${detail.payment.id} approved and invoice ${detail.payment.invoice_number} settled${res.idempotentReplay ? ' (idempotent replay)' : ''}.`
           : `Payment #${detail.payment.id} rejected${res.idempotentReplay ? ' (idempotent replay)' : ''}.`;
-      setBanner(msg);
       setDecisionMode(null);
       setSelectedId(null);
       onPaymentDecided(msg);
       void loadPending();
+      void loadInvoices();
       if (subTab === 'history') void loadHistory();
     } catch (err) {
       const info = extractApiErrorInfo(err);
@@ -208,18 +321,72 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
     }
   };
 
+  const openVoidModal = (inv: PlatformInvoiceRow) => {
+    setVoidTarget(inv);
+    setVoidReason(
+      inv.eligibility && !inv.eligibility.allowed
+        ? `Voided ineligible invoice: ${inv.eligibility.reason || inv.eligibility.code || 'Not eligible for activation'}`
+        : ''
+    );
+    setVoidConfirmed(false);
+    setVoidError(null);
+    setVoidIdempotencyKey(
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `void-${inv.id}-${crypto.randomUUID()}`
+        : `void-${inv.id}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    );
+    voidInFlightRef.current = false;
+  };
+
+  const handleConfirmVoid = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!voidTarget || voidInFlightRef.current || voidBusy) return;
+    if (voidReason.trim().length < 3) {
+      setVoidError('Provide a void reason of at least 3 characters.');
+      return;
+    }
+    if (!voidConfirmed) {
+      setVoidError('Please confirm that you want to void this invoice.');
+      return;
+    }
+
+    voidInFlightRef.current = true;
+    setVoidBusy(true);
+    setVoidError(null);
+    try {
+      const res = await platformSubscriptionsApi.voidInvoice(
+        voidTarget.id,
+        { reason: voidReason.trim() },
+        voidIdempotencyKey || undefined
+      );
+      const msg = `Invoice ${voidTarget.invoice_number} voided${res.idempotentReplay ? ' (already void)' : ''}.`;
+      setVoidTarget(null);
+      onPaymentDecided(msg);
+      void loadInvoices();
+    } catch (err) {
+      const info = extractApiErrorInfo(err);
+      setVoidError(info.code ? `${info.message} (${info.code})` : info.message);
+    } finally {
+      voidInFlightRef.current = false;
+      setVoidBusy(false);
+    }
+  };
+
   const amountMismatch =
     detail?.payment && !moneyEqual(detail.payment.amount_paid, detail.payment.invoice_total);
   const isSuspendedSub = detail?.payment.subscription_status === 'suspended';
 
+  const hasPendingFilters = Boolean(pendingSearch.trim() || pendingMethod || pendingMismatchOnly);
+  const hasHistoryFilters = Boolean(historySearch.trim() || historyMethod || historyStatusFilter);
+  const hasInvoiceFilters = Boolean(
+    invoiceSearch.trim() ||
+      invoiceTypeFilter ||
+      invoiceEligibilityFilter !== 'all' ||
+      invoiceStatusFilter !== 'actionable'
+  );
+
   return (
     <div className="space-y-4">
-      {banner && (
-        <InlineAlert tone="success" onDismiss={() => setBanner(null)}>
-          {banner}
-        </InlineAlert>
-      )}
-
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Tabs<PaymentTab>
           ariaLabel="Manual payment verification sections"
@@ -228,13 +395,22 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
           tabs={[
             { id: 'pending', label: 'Pending verification', badge: pendingTotal || undefined },
             { id: 'history', label: 'Verification history' },
+            { id: 'invoices', label: 'Invoices', badge: ineligibleOpenCount > 0 ? ineligibleOpenCount : undefined },
           ]}
         />
         <Button
           variant="secondary"
           size="sm"
-          onClick={() => (subTab === 'pending' ? void loadPending() : void loadHistory())}
-          icon={<RefreshCw className={`h-3.5 w-3.5 ${(pendingLoading || historyLoading) ? 'animate-spin' : ''}`} />}
+          onClick={() => {
+            if (subTab === 'pending') void loadPending();
+            else if (subTab === 'history') void loadHistory();
+            else void loadInvoices();
+          }}
+          icon={
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${(pendingLoading || historyLoading || invoicesLoading) ? 'animate-spin' : ''}`}
+            />
+          }
         >
           Refresh
         </Button>
@@ -246,6 +422,60 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
           description="Verify bank transfer and offline references against exact invoice totals before activating subscriptions."
           bodyClassName="p-0"
         >
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-4 py-3 dark:border-white/[0.06]">
+            <Input
+              aria-label="Search pending payments"
+              placeholder="Search company, invoice #, or reference…"
+              value={pendingSearch}
+              onChange={e => {
+                setPendingSearch(e.target.value);
+                setPendingPage(1);
+              }}
+              className="w-full sm:w-64"
+            />
+            <Select
+              aria-label="Filter pending payments by method"
+              value={pendingMethod}
+              onChange={e => {
+                setPendingMethod(e.target.value);
+                setPendingPage(1);
+              }}
+              className="w-auto min-w-[140px]"
+            >
+              {PAYMENT_METHOD_OPTIONS.map(opt => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </Select>
+            <label className="flex items-center gap-2 px-1 text-caption text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={pendingMismatchOnly}
+                onChange={e => {
+                  setPendingMismatchOnly(e.target.checked);
+                  setPendingPage(1);
+                }}
+                className="h-4 w-4 rounded border-slate-300 text-brand-600"
+              />
+              Amount mismatch only
+            </label>
+            {hasPendingFilters && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setPendingSearch('');
+                  setPendingMethod('');
+                  setPendingMismatchOnly(false);
+                  setPendingPage(1);
+                }}
+              >
+                Clear filters
+              </Button>
+            )}
+          </div>
+
           {pendingLoading && pendingRows.length === 0 ? (
             <LoadingState label="Loading pending payment submissions…" rows={4} immediate />
           ) : pendingError && pendingRows.length === 0 ? (
@@ -256,8 +486,12 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
             />
           ) : pendingRows.length === 0 ? (
             <EmptyState
-              title="No payments awaiting verification"
-              description="Submitted offline payment proofs will appear here for manual review."
+              title={hasPendingFilters ? 'No matching pending payments' : 'No payments awaiting verification'}
+              description={
+                hasPendingFilters
+                  ? 'Try adjusting or clearing your search and payment filters.'
+                  : 'Submitted offline payment proofs will appear here for manual review.'
+              }
             />
           ) : (
             <>
@@ -335,7 +569,19 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
         <Panel
           title="Verification history"
           description="Completed manual payment approvals and rejections."
-          actions={
+          bodyClassName="p-0"
+        >
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-4 py-3 dark:border-white/[0.06]">
+            <Input
+              aria-label="Search verification history"
+              placeholder="Search company, invoice #, ref, or reason…"
+              value={historySearch}
+              onChange={e => {
+                setHistorySearch(e.target.value);
+                setHistoryPage(1);
+              }}
+              className="w-full sm:w-64"
+            />
             <Select
               aria-label="Filter payment history by decision"
               value={historyStatusFilter}
@@ -349,9 +595,37 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
               <option value="approved">Approved</option>
               <option value="rejected">Rejected</option>
             </Select>
-          }
-          bodyClassName="p-0"
-        >
+            <Select
+              aria-label="Filter payment history by method"
+              value={historyMethod}
+              onChange={e => {
+                setHistoryMethod(e.target.value);
+                setHistoryPage(1);
+              }}
+              className="w-auto min-w-[140px]"
+            >
+              {PAYMENT_METHOD_OPTIONS.map(opt => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </Select>
+            {hasHistoryFilters && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setHistorySearch('');
+                  setHistoryStatusFilter('');
+                  setHistoryMethod('');
+                  setHistoryPage(1);
+                }}
+              >
+                Clear filters
+              </Button>
+            )}
+          </div>
+
           {historyLoading && historyRows.length === 0 ? (
             <LoadingState label="Loading payment verification history…" rows={4} immediate />
           ) : historyError && historyRows.length === 0 ? (
@@ -362,8 +636,12 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
             />
           ) : historyRows.length === 0 ? (
             <EmptyState
-              title="No verification decisions recorded"
-              description="Approved and rejected manual payments will be listed here."
+              title={hasHistoryFilters ? 'No matching verification records' : 'No verification decisions recorded'}
+              description={
+                hasHistoryFilters
+                  ? 'Try adjusting or clearing your history filters.'
+                  : 'Approved and rejected manual payments will be listed here.'
+              }
             />
           ) : (
             <>
@@ -417,6 +695,218 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
                 total={historyTotal}
                 onPageChange={setHistoryPage}
                 label="decisions"
+              />
+            </>
+          )}
+        </Panel>
+      )}
+
+      {subTab === 'invoices' && (
+        <Panel
+          title="Subscription invoices"
+          description="Audit open, rejected, and pending invoices using the shared eligibility check. Void stale or ineligible invoices cleanly with an audit trail."
+          bodyClassName="p-0"
+        >
+          {ineligibleOpenCount > 0 && (
+            <div className="border-b border-slate-100 px-4 pt-3 dark:border-white/[0.06]">
+              <InlineAlert tone="warning">
+                <strong>{ineligibleOpenCount} actionable invoice{ineligibleOpenCount === 1 ? '' : 's'}</strong> are currently ineligible for activation. Void stale invoices without pending payments so tenants are not blocked or confused.
+              </InlineAlert>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-4 py-3 dark:border-white/[0.06]">
+            <Input
+              aria-label="Search invoices"
+              placeholder="Search company or invoice #…"
+              value={invoiceSearch}
+              onChange={e => {
+                setInvoiceSearch(e.target.value);
+                setInvoicePage(1);
+              }}
+              className="w-full sm:w-56"
+            />
+            <Select
+              aria-label="Filter invoices by status"
+              value={invoiceStatusFilter}
+              onChange={e => {
+                setInvoiceStatusFilter(e.target.value);
+                setInvoicePage(1);
+              }}
+              className="w-auto min-w-[150px]"
+            >
+              <option value="actionable">Actionable (open/pending/rejected)</option>
+              <option value="">All statuses</option>
+              <option value="open">Open</option>
+              <option value="pending_verification">Pending verification</option>
+              <option value="rejected">Rejected</option>
+              <option value="paid">Paid</option>
+              <option value="void">Void</option>
+              <option value="cancelled">Cancelled</option>
+            </Select>
+            <Select
+              aria-label="Filter invoices by type"
+              value={invoiceTypeFilter}
+              onChange={e => {
+                setInvoiceTypeFilter(e.target.value);
+                setInvoicePage(1);
+              }}
+              className="w-auto min-w-[140px]"
+            >
+              <option value="">All types</option>
+              <option value="new">New subscription</option>
+              <option value="renewal">Renewal</option>
+              <option value="upgrade_proration">Upgrade proration</option>
+            </Select>
+            <Select
+              aria-label="Filter invoices by eligibility"
+              value={invoiceEligibilityFilter}
+              onChange={e => {
+                setInvoiceEligibilityFilter(e.target.value as 'all' | 'eligible' | 'ineligible');
+                setInvoicePage(1);
+              }}
+              className="w-auto min-w-[150px]"
+            >
+              <option value="all">All eligibility</option>
+              <option value="ineligible">Ineligible only</option>
+              <option value="eligible">Eligible only</option>
+            </Select>
+            {hasInvoiceFilters && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setInvoiceSearch('');
+                  setInvoiceStatusFilter('actionable');
+                  setInvoiceTypeFilter('');
+                  setInvoiceEligibilityFilter('all');
+                  setInvoicePage(1);
+                }}
+              >
+                Clear filters
+              </Button>
+            )}
+          </div>
+
+          {invoicesLoading && invoiceRows.length === 0 ? (
+            <LoadingState label="Loading subscription invoices…" rows={4} immediate />
+          ) : invoicesError && invoiceRows.length === 0 ? (
+            <ErrorState
+              title="Unable to load subscription invoices"
+              message={invoicesError}
+              onRetry={() => void loadInvoices()}
+            />
+          ) : invoiceRows.length === 0 ? (
+            <EmptyState
+              title="No matching invoices found"
+              description={
+                invoiceEligibilityFilter === 'ineligible'
+                  ? 'No open or rejected invoices are currently flagged as ineligible.'
+                  : 'Try adjusting or clearing your invoice filters.'
+              }
+            />
+          ) : (
+            <>
+              <div className="overflow-x-auto">
+                <table className="data-table data-table-compact w-full">
+                  <thead>
+                    <tr>
+                      <th className="text-left">Tenant / Invoice</th>
+                      <th className="text-left">Plan / Type</th>
+                      <th className="text-left">Status</th>
+                      <th className="text-left">Eligibility</th>
+                      <th className="text-right">Total</th>
+                      <th className="text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {invoiceRows.map(inv => {
+                      const isActionable = ['open', 'pending_verification', 'rejected'].includes(inv.status);
+                      const isIneligible = isActionable && inv.eligibility && !inv.eligibility.allowed;
+                      const pendingCount = inv.pending_payment_count ?? 0;
+                      const canVoid = (inv.status === 'open' || inv.status === 'rejected') && pendingCount === 0;
+                      return (
+                        <tr key={inv.id}>
+                          <td>
+                            <div className="font-semibold text-slate-900 dark:text-slate-100">
+                              {inv.company_name || `Tenant #${inv.company_id}`}
+                            </div>
+                            <div className="font-mono text-2xs text-slate-500">
+                              {inv.invoice_number}
+                              {inv.subscription_status ? ` · Sub: ${inv.subscription_status}` : ''}
+                            </div>
+                          </td>
+                          <td className="text-xs">
+                            <div className="font-medium text-slate-800 dark:text-slate-200">
+                              {inv.plan_display_name || inv.plan_slug || '—'}
+                              {inv.billing_cycle ? ` (${inv.billing_cycle})` : ''}
+                            </div>
+                            <div className="text-2xs capitalize text-slate-500">
+                              {inv.invoice_type.replace(/_/g, ' ')}
+                            </div>
+                          </td>
+                          <td>
+                            <StatusBadge tone={invoiceStatusTone(inv.status)} showIcon>
+                              {inv.status.replace(/_/g, ' ')}
+                            </StatusBadge>
+                            {pendingCount > 0 && (
+                              <div className="mt-0.5 text-2xs text-amber-700 dark:text-amber-400">
+                                {pendingCount} pending payment{pendingCount === 1 ? '' : 's'}
+                              </div>
+                            )}
+                          </td>
+                          <td className="max-w-[260px] text-xs">
+                            {isIneligible ? (
+                              <div>
+                                <StatusBadge tone="danger" showIcon>
+                                  Ineligible
+                                </StatusBadge>
+                                <div className="mt-1 text-2xs text-rose-700 dark:text-rose-300">
+                                  {inv.eligibility?.reason || inv.eligibility?.code || 'Not eligible for activation'}
+                                </div>
+                              </div>
+                            ) : isActionable ? (
+                              <StatusBadge tone="success" showIcon>
+                                Eligible
+                              </StatusBadge>
+                            ) : (
+                              <span className="text-2xs text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="numeric-cell font-mono tabular-nums">
+                            {formatMoneyString(inv.total_amount, inv.currency)}
+                          </td>
+                          <td className="text-right">
+                            {(inv.status === 'open' || inv.status === 'rejected') ? (
+                              <Button
+                                variant="danger"
+                                size="sm"
+                                disabled={!canVoid}
+                                title={
+                                  pendingCount > 0
+                                    ? 'Reject or resolve pending payment submissions before voiding'
+                                    : 'Void this invoice with an audit reason'
+                                }
+                                onClick={() => openVoidModal(inv)}
+                              >
+                                Void invoice
+                              </Button>
+                            ) : (
+                              <span className="text-2xs text-slate-400">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination
+                page={invoicePage}
+                pageSize={25}
+                total={invoiceTotal}
+                onPageChange={setInvoicePage}
+                label="invoices"
               />
             </>
           )}
@@ -607,19 +1097,36 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
             <InlineAlert tone={decisionMode === 'approve' ? 'warning' : 'error'}>
               {decisionMode === 'approve'
                 ? `Approving marks invoice ${detail?.payment.invoice_number} as paid and activates or renews the tenant subscription immediately. Only approve after confirming funds cleared with your bank or mobile-money statement.`
-                : 'Rejecting marks this submission as rejected and leaves the invoice unpaid. Provide a clear reason for the audit record.'}
+                : 'Rejecting marks this submission as rejected and leaves the invoice unpaid. Provide a clear reason so the tenant can correct and resubmit.'}
             </InlineAlert>
             {decisionError && <InlineAlert tone="error">{decisionError}</InlineAlert>}
             {decisionMode === 'reject' && (
-              <FormField label="Rejection reason" required hint="Required (at least 3 characters)">
-                <Textarea
-                  rows={3}
-                  required
-                  value={rejectionReason}
-                  onChange={e => setRejectionReason(e.target.value)}
-                  placeholder="e.g. Reference not found on bank statement or amount mismatch…"
-                />
-              </FormField>
+              <div className="space-y-2">
+                <div className="text-2xs font-medium text-slate-600 dark:text-slate-400">
+                  Quick-select reason
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {REJECTION_REASON_PRESETS.map(preset => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setRejectionReason(preset)}
+                      className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-left text-2xs text-slate-700 transition-colors hover:border-brand-400 hover:bg-brand-50 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 dark:hover:border-brand-500/50 dark:hover:bg-brand-500/10"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <FormField label="Rejection reason" required hint="Required (at least 3 characters)">
+                  <Textarea
+                    rows={3}
+                    required
+                    value={rejectionReason}
+                    onChange={e => setRejectionReason(e.target.value)}
+                    placeholder="e.g. Reference not found on bank statement or amount mismatch…"
+                  />
+                </FormField>
+              </div>
             )}
             <label className="flex items-start gap-2.5 text-caption text-slate-800 dark:text-slate-200">
               <input
@@ -647,6 +1154,68 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
               !decisionConfirmed ||
               (decisionMode === 'reject' && rejectionReason.trim().length < 3)
             }
+          />
+        </form>
+      </ModalShell>
+
+      {/* Void Invoice Confirmation Modal */}
+      <ModalShell
+        open={Boolean(voidTarget)}
+        onClose={() => {
+          if (!voidBusy) setVoidTarget(null);
+        }}
+        titleId={voidTitleId}
+        size="md"
+        overlayZIndex={80}
+      >
+        <ModalHeader
+          titleId={voidTitleId}
+          title="Void subscription invoice"
+          subtitle={
+            voidTarget
+              ? `${voidTarget.company_name || `Tenant #${voidTarget.company_id}`} · ${voidTarget.invoice_number}`
+              : undefined
+          }
+          tone="rose"
+          onClose={() => {
+            if (!voidBusy) setVoidTarget(null);
+          }}
+        />
+        <form onSubmit={handleConfirmVoid} className="flex flex-col">
+          <ModalBody>
+            <InlineAlert tone="warning">
+              Voiding marks invoice <strong>{voidTarget?.invoice_number}</strong> as <strong>void</strong> without deleting it from the audit ledger. Tenants will no longer be able to submit payments against it.
+            </InlineAlert>
+            {voidError && <InlineAlert tone="error">{voidError}</InlineAlert>}
+            <FormField label="Void reason" required hint="Required (at least 3 characters)">
+              <Textarea
+                rows={3}
+                required
+                value={voidReason}
+                onChange={e => setVoidReason(e.target.value)}
+                placeholder="Explain why this invoice is being voided…"
+              />
+            </FormField>
+            <label className="flex items-start gap-2.5 text-caption text-slate-800 dark:text-slate-200">
+              <input
+                type="checkbox"
+                checked={voidConfirmed}
+                onChange={e => setVoidConfirmed(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-rose-600"
+              />
+              <span>
+                I confirm I want to void this invoice and record this reason in the audit log.
+              </span>
+            </label>
+          </ModalBody>
+          <ModalFooter
+            onCancel={() => {
+              if (!voidBusy) setVoidTarget(null);
+            }}
+            submitLabel="Confirm void"
+            tone="rose"
+            busy={voidBusy}
+            disabled={voidBusy || !voidConfirmed || voidReason.trim().length < 3}
           />
         </form>
       </ModalShell>

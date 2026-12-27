@@ -50,10 +50,12 @@ import { migrateUp } from '../../db/migrator.ts';
 import type { PgPoolClient } from '../../src/server/dbPostgres.ts';
 import {
   addCalendarMonths,
+  createStandardSubscriptionInvoice,
   createSubscriptionInvoice,
   createUpgradeProrationInvoice,
   getCompanySubscription,
   getPlanBySlug,
+  platformSuspendSubscription,
   submitManualPayment,
   verifyManualPayment,
 } from '../../src/server/services/subscriptionService.ts';
@@ -348,7 +350,7 @@ async function main() {
       probeB.release();
     }
 
-    await runMigrationsOnSingleClient(pool, '0173');
+    await runMigrationsOnSingleClient(pool, '0176');
 
     const runTag = crypto.randomBytes(4).toString('hex');
     const setup = await withTx(async tx => {
@@ -851,7 +853,444 @@ async function main() {
       console.log('  PASS  PG Scenario 7: concurrent upgrade requests -> one obligation, replay, and downgrade rejection');
     }
 
-    console.log('ALL 7 REAL POSTGRESQL MULTI-CONNECTION CONCURRENCY SCENARIOS PASSED.');
+    // Seed disposable test-only Silver prices for Scenarios 8 & 10 (after Scenarios 1-7).
+    await withTx(async tx => {
+      await tx.query(
+        `UPDATE subscription_plans
+            SET monthly_price = 50.00,
+                annual_price = 500.00
+          WHERE slug = 'silver'`
+      );
+    });
+
+    // Helper to create an isolated company + trial silver subscription (+ optional evidence file & open invoice).
+    const setupFreshCompany = async (label: string, withOpenNewInvoice: boolean) =>
+      withTx(async tx => {
+        const silver = (await getPlanBySlug(tx as any, 'silver'))!;
+        const c = await tx.query<{ id: number }>(
+          `INSERT INTO companies (slug, name, legal_name, base_currency, currency_symbol, account_classification)
+           VALUES ($1, $2, $2, 'MWK', 'K', 'production')
+           RETURNING id`,
+          [`pg-conc-${label}-${runTag}`, `PG Conc ${label} ${runTag}`]
+        );
+        const cid = Number(c.rows[0].id);
+        await tx.query(
+          `INSERT INTO subscriptions (company_id, plan_id, owner_user_id, status)
+           VALUES ($1, $2, $3, 'trial')`,
+          [cid, silver.id, setup.uid]
+        );
+        const sub = (await getCompanySubscription(tx as any, cid))!;
+        const fileRes = await tx.query<{ id: number }>(
+          `INSERT INTO stored_files (company_id, storage_kind, original_name, content_type, size_bytes, sha256_hex, storage_key, created_by)
+           VALUES ($1, 'local', 'receipt.pdf', 'application/pdf', 2048, $2, $3, $4)
+           RETURNING id`,
+          [
+            cid,
+            crypto.createHash('sha256').update(`r-${label}-${runTag}`).digest('hex'),
+            `evidence/${cid}/${crypto.randomUUID()}.pdf`,
+            setup.uid,
+          ]
+        );
+        const fileId = Number(fileRes.rows[0].id);
+        let invoiceId: number | null = null;
+        if (withOpenNewInvoice) {
+          const inv = await createSubscriptionInvoice(tx as any, {
+            companyId: cid,
+            subscriptionId: sub.id,
+            invoiceType: 'new',
+            planId: silver.id,
+            billingCycle: 'monthly',
+            subtotal: '50.00',
+            createdBy: setup.uid,
+          });
+          invoiceId = Number(inv.id);
+        }
+        return { companyId: cid, subscriptionId: sub.id, silverId: silver.id, fileId, invoiceId };
+      });
+
+    // ─── Scenario 8: Migration 0176 standard invoice idempotency race ('new' / 'renewal') ───
+    {
+      const s8 = await setupFreshCompany('s8', false);
+      const barrier = createBarrier(2);
+      const stdKey = `pg-std-inv-${runTag}`;
+      const pids: number[] = [];
+      const same = await Promise.all([
+        withTx(
+          (tx, pid) => {
+            pids.push(pid);
+            return createStandardSubscriptionInvoice(tx as any, {
+              companyId: s8.companyId,
+              invoiceType: 'new',
+              planSlug: 'silver',
+              billingCycle: 'monthly',
+              createdBy: setup.uid,
+              idempotencyKey: stdKey,
+            });
+          },
+          { beforeWork: barrier }
+        ),
+        withTx(
+          (tx, pid) => {
+            pids.push(pid);
+            return createStandardSubscriptionInvoice(tx as any, {
+              companyId: s8.companyId,
+              invoiceType: 'new',
+              planSlug: 'silver',
+              billingCycle: 'monthly',
+              createdBy: setup.uid,
+              idempotencyKey: stdKey,
+            });
+          },
+          { beforeWork: barrier }
+        ),
+      ]);
+      assert.equal(new Set(pids).size, 2, 'Scenario 8 must overlap on distinct PG backend PIDs');
+      assert.equal(same.filter(r => !r.idempotentReplay).length, 1, 'Expected exactly 1 fresh standard invoice');
+      assert.equal(same.filter(r => r.idempotentReplay).length, 1, 'Expected exactly 1 idempotentReplay=true');
+      assert.equal(Number(same[0].invoice.id), Number(same[1].invoice.id), 'Both calls must return same invoice id');
+
+      await assert.rejects(
+        () =>
+          withTx(tx =>
+            createStandardSubscriptionInvoice(tx as any, {
+              companyId: s8.companyId,
+              invoiceType: 'new',
+              planSlug: 'silver',
+              billingCycle: 'annual',
+              createdBy: setup.uid,
+              idempotencyKey: stdKey,
+            })
+          ),
+        (err: any) => err?.statusCode === 409 && err?.code === 'IDEMPOTENCY_KEY_REUSED'
+      );
+      await assert.rejects(
+        () =>
+          withTx(tx =>
+            createStandardSubscriptionInvoice(tx as any, {
+              companyId: s8.companyId,
+              invoiceType: 'renewal',
+              planSlug: 'silver',
+              billingCycle: 'monthly',
+              createdBy: setup.uid,
+              idempotencyKey: stdKey,
+            })
+          ),
+        (err: any) => err?.statusCode === 409 && err?.code === 'IDEMPOTENCY_KEY_REUSED'
+      );
+      // Prove partial unique index uq_sub_invoice_standard_idempotency enforces uniqueness across 'new' & 'renewal' at DB level.
+      await assert.rejects(
+        () =>
+          withTx(tx =>
+            tx.query(
+              `INSERT INTO subscription_invoices (
+                 company_id, subscription_id, invoice_number, invoice_type, plan_id,
+                 billing_cycle, subtotal, proration_credit, total_amount, currency, status,
+                 idempotency_key, idempotency_request_hash, created_by
+               ) VALUES ($1, $2, $3, 'renewal', $4, 'monthly', 50.00, 0.00, 50.00, 'MWK', 'open', $5, $6, $7)`,
+              [
+                s8.companyId,
+                s8.subscriptionId,
+                `SUB-PG8-DUP-${runTag}`,
+                s8.silverId,
+                stdKey,
+                '0'.repeat(64),
+                setup.uid,
+              ]
+            )
+          ),
+        (err: any) => err?.code === '23505'
+      );
+      const stdCnt = await withTx(async tx =>
+        Number(
+          (
+            await tx.query<{ cnt: string }>(
+              `SELECT COUNT(*)::text AS cnt FROM subscription_invoices WHERE company_id = $1 AND idempotency_key = $2`,
+              [s8.companyId, stdKey]
+            )
+          ).rows[0].cnt
+        )
+      );
+      assert.equal(stdCnt, 1, 'Scenario 8 must persist exactly 1 invoice for the shared idempotency key');
+      console.log('  PASS  PG Scenario 8: 0176 standard invoice idempotency -> 1 invoice, replay, reuse rejection, 23505 DB index');
+    }
+
+    // ─── Scenario 9: submitManualPayment racing platformSuspendSubscription ───
+    {
+      const s9 = await setupFreshCompany('s9', true);
+      const barrier = createBarrier(2);
+      const pids: number[] = [];
+      const [submitRes, suspendRes] = await Promise.allSettled([
+        withTx(
+          (tx, pid) => {
+            pids.push(pid);
+            return submitManualPayment(tx as any, {
+              companyId: s9.companyId,
+              invoiceId: s9.invoiceId!,
+              paymentMethod: 'bank_transfer',
+              paymentReference: `S9-SUSP-${runTag}`,
+              amountPaid: '50.00',
+              evidenceStoredFileId: s9.fileId,
+              actor,
+            });
+          },
+          { beforeWork: barrier }
+        ),
+        withTx(
+          (tx, pid) => {
+            pids.push(pid);
+            return platformSuspendSubscription(tx as any, {
+              companyId: s9.companyId,
+              reason: 'PG16 suspension race verification',
+              actor: adminActor,
+            });
+          },
+          { beforeWork: barrier }
+        ),
+      ]);
+      assert.equal(new Set(pids).size, 2, 'Scenario 9 must overlap on distinct PG backend PIDs');
+      assert.equal(suspendRes.status, 'fulfilled', 'platformSuspendSubscription must succeed');
+      assert.equal(await checkAuditCount(s9.companyId, 'PLATFORM_SUBSCRIPTION_SUSPENDED'), 1);
+
+      const post = await withTx(async tx => {
+        const sub = await getCompanySubscription(tx as any, s9.companyId);
+        const inv = await tx.query<{ status: string }>(
+          `SELECT status FROM subscription_invoices WHERE id = $1`,
+          [s9.invoiceId]
+        );
+        const pays = await tx.query<{ id: number; status: string }>(
+          `SELECT id, status FROM subscription_payment_submissions WHERE invoice_id = $1`,
+          [s9.invoiceId]
+        );
+        return { sub, invStatus: inv.rows[0].status, pays: pays.rows };
+      });
+      assert.equal(post.sub!.status, 'suspended', 'Final subscription status must be suspended');
+
+      if (submitRes.status === 'rejected') {
+        // Suspend acquired lock first -> submit rejected cleanly.
+        assert.equal((submitRes.reason as any)?.statusCode, 409);
+        assert.equal((submitRes.reason as any)?.code, 'SUBSCRIPTION_SUSPENDED');
+        assert.equal(post.pays.length, 0);
+        assert.equal(post.invStatus, 'open');
+        assert.equal(await checkAuditCount(s9.companyId, 'PAYMENT_SUBMITTED'), 0);
+      } else {
+        // Submit acquired lock first -> stays pending; approval cannot bypass suspension.
+        assert.equal(post.pays.length, 1);
+        assert.equal(post.pays[0].status, 'pending_verification');
+        assert.equal(post.invStatus, 'pending_verification');
+        assert.equal(await checkAuditCount(s9.companyId, 'PAYMENT_SUBMITTED'), 1);
+        await assert.rejects(
+          () =>
+            withTx(tx =>
+              verifyManualPayment(tx as any, {
+                submissionId: Number(post.pays[0].id),
+                decision: 'approve',
+                actor: adminActor,
+              })
+            ),
+          (err: any) => err?.statusCode === 409 && err?.code === 'SUBSCRIPTION_SUSPENDED'
+        );
+      }
+      console.log('  PASS  PG Scenario 9: submitManualPayment vs platformSuspendSubscription -> zero deadlock, suspension enforced');
+    }
+
+    // ─── Scenario 10: Stale upgrade_proration approval waiting on early renewal approval ───
+    // Note: Deterministically holds the renewal tx uncommitted until the stale upgrade tx
+    // blocks on the subscriptions FOR UPDATE row lock (confirmed via pg_stat_activity),
+    // then commits renewal and verifies Phase 5C rolls back the stale upgrade cleanly
+    // without losing prepaid renewal time. Reverse order (upgrade commits gold before a
+    // stale silver renewal invoice commits) is documented separately because
+    // activateOrRenewSubscription currently sets plan_id from the renewal invoice.
+    {
+      const s10 = await setupFreshCompany('s10', false);
+      // 1. Activate Silver monthly.
+      const { invoice: newInv } = await withTx(tx =>
+        createStandardSubscriptionInvoice(tx as any, {
+          companyId: s10.companyId,
+          invoiceType: 'new',
+          planSlug: 'silver',
+          billingCycle: 'monthly',
+          createdBy: setup.uid,
+          idempotencyKey: `s10-new-${runTag}`,
+        })
+      );
+      const newPay = await withTx(tx =>
+        submitManualPayment(tx as any, {
+          companyId: s10.companyId,
+          invoiceId: Number(newInv.id),
+          paymentMethod: 'bank_transfer',
+          paymentReference: `S10-NEW-${runTag}`,
+          amountPaid: String(newInv.total_amount),
+          evidenceStoredFileId: s10.fileId,
+          actor,
+        })
+      );
+      await withTx(tx =>
+        verifyManualPayment(tx as any, {
+          submissionId: Number(newPay.id),
+          decision: 'approve',
+          actor: adminActor,
+        })
+      );
+      const activeSub = (await withTx(tx => getCompanySubscription(tx as any, s10.companyId)))!;
+      const t1Iso = new Date(activeSub.currentPeriodEnd!).toISOString();
+
+      // 2. Issue mid-period upgrade_proration invoice (records basePeriodEnd = T1) and submit payment.
+      const { invoice: upgInv } = await withTx(tx =>
+        createUpgradeProrationInvoice(tx as any, {
+          companyId: s10.companyId,
+          targetPlanSlug: 'gold',
+          billingCycle: 'monthly',
+          createdBy: setup.uid,
+          idempotencyKey: `s10-upg-${runTag}`,
+        })
+      );
+      assert.equal(
+        new Date(upgInv.metadata.basePeriodEnd).toISOString(),
+        t1Iso,
+        'Scenario 10 upgrade invoice must record basePeriodEnd = T1'
+      );
+      const upgPay = await withTx(tx =>
+        submitManualPayment(tx as any, {
+          companyId: s10.companyId,
+          invoiceId: Number(upgInv.id),
+          paymentMethod: 'bank_transfer',
+          paymentReference: `S10-UPG-${runTag}`,
+          amountPaid: String(upgInv.total_amount),
+          evidenceStoredFileId: s10.fileId,
+          actor,
+        })
+      );
+
+      // 3. Issue early renewal invoice (Silver monthly) and submit payment.
+      const { invoice: renInv } = await withTx(tx =>
+        createStandardSubscriptionInvoice(tx as any, {
+          companyId: s10.companyId,
+          invoiceType: 'renewal',
+          planSlug: 'silver',
+          billingCycle: 'monthly',
+          createdBy: setup.uid,
+          idempotencyKey: `s10-ren-${runTag}`,
+        })
+      );
+      const renPay = await withTx(tx =>
+        submitManualPayment(tx as any, {
+          companyId: s10.companyId,
+          invoiceId: Number(renInv.id),
+          paymentMethod: 'bank_transfer',
+          paymentReference: `S10-REN-${runTag}`,
+          amountPaid: String(renInv.total_amount),
+          evidenceStoredFileId: s10.fileId,
+          actor,
+        })
+      );
+
+      // 4. Multi-session lock contention across two distinct backend PIDs.
+      let signalRenewalLocked!: () => void;
+      const renewalLocked = new Promise<void>(resolve => {
+        signalRenewalLocked = resolve;
+      });
+      let signalUpgradeStarted!: (pid: number) => void;
+      const upgradeStarted = new Promise<number>(resolve => {
+        signalUpgradeStarted = resolve;
+      });
+
+      const renewalTask = (async () => {
+        const clientB = await pool.connect();
+        let committed = false;
+        try {
+          await clientB.query('BEGIN');
+          await clientB.query(`SET LOCAL app.bypass_rls = 'on';`);
+          const pidB = Number((await clientB.query<{ pid: number }>(`SELECT pg_backend_pid() AS pid`)).rows[0].pid);
+          const txB: TestTx = {
+            query: <R = any>(sql: string, params?: unknown[]) => clientB.query<R>(sql, params),
+            exec: async (sql: string) => {
+              await clientB.query(sql);
+            },
+          };
+          const out = await verifyManualPayment(txB as any, {
+            submissionId: Number(renPay.id),
+            decision: 'approve',
+            actor: adminActor,
+          });
+          // Signal that renewal holds the uncommitted subscriptions row lock.
+          signalRenewalLocked();
+          const pidA = await upgradeStarted;
+          // Wait until PostgreSQL reports Tx A blocked on a row lock (max 3s).
+          let sawLockWait = false;
+          const deadline = Date.now() + 3000;
+          while (Date.now() < deadline) {
+            const w = await pool.query<{ wait_event_type: string | null }>(
+              `SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1`,
+              [pidA]
+            );
+            if (w.rows[0]?.wait_event_type === 'Lock') {
+              sawLockWait = true;
+              break;
+            }
+            await new Promise(r => setTimeout(r, 25));
+          }
+          await clientB.query('COMMIT');
+          committed = true;
+          return { pidB, sawLockWait, out };
+        } finally {
+          if (!committed) {
+            try {
+              await clientB.query('ROLLBACK');
+            } catch {
+              // ignore rollback error on dead socket
+            }
+          }
+          clientB.release();
+        }
+      })();
+
+      const upgradeTask = (async () => {
+        await renewalLocked;
+        let pidA = -1;
+        try {
+          await withTx(async (txA, pid) => {
+            pidA = pid;
+            signalUpgradeStarted(pid);
+            return verifyManualPayment(txA as any, {
+              submissionId: Number(upgPay.id),
+              decision: 'approve',
+              actor: adminActor,
+            });
+          });
+          return { pidA, error: null as any };
+        } catch (error) {
+          return { pidA, error };
+        }
+      })();
+
+      const [renResult, upgResult] = await Promise.all([renewalTask, upgradeTask]);
+      assert.notEqual(renResult.pidB, upgResult.pidA, 'Scenario 10 must run on two distinct PG backend PIDs');
+      assert.equal(renResult.sawLockWait, true, 'Scenario 10 must observe stale upgrade blocked on PG Lock');
+      assert.ok(upgResult.error, 'Stale upgrade approval must fail after early renewal commits');
+      assert.equal(upgResult.error.statusCode, 409);
+      assert.equal(upgResult.error.code, 'PREPAID_RENEWAL_UPGRADE_REQUIRES_REVIEW');
+
+      const final = await withTx(async tx => {
+        const sub = (await getCompanySubscription(tx as any, s10.companyId))!;
+        const renInvRow = (await tx.query<{ status: string }>(`SELECT status FROM subscription_invoices WHERE id = $1`, [renInv.id])).rows[0];
+        const renPayRow = (await tx.query<{ status: string }>(`SELECT status FROM subscription_payment_submissions WHERE id = $1`, [renPay.id])).rows[0];
+        const upgInvRow = (await tx.query<{ status: string }>(`SELECT status FROM subscription_invoices WHERE id = $1`, [upgInv.id])).rows[0];
+        const upgPayRow = (await tx.query<{ status: string }>(`SELECT status FROM subscription_payment_submissions WHERE id = $1`, [upgPay.id])).rows[0];
+        return { sub, renInvRow, renPayRow, upgInvRow, upgPayRow };
+      });
+      const expectedT2 = addCalendarMonths(new Date(t1Iso), 1).toISOString();
+      assert.equal(final.renInvRow.status, 'paid');
+      assert.equal(final.renPayRow.status, 'approved');
+      assert.equal(final.upgInvRow.status, 'pending_verification', 'Rolled-back upgrade invoice must stay pending_verification');
+      assert.equal(final.upgPayRow.status, 'pending_verification', 'Rolled-back upgrade payment must stay pending_verification');
+      assert.equal(final.sub.planSlug, 'silver');
+      assert.equal(new Date(final.sub.currentPeriodStart!).toISOString(), t1Iso);
+      assert.equal(new Date(final.sub.currentPeriodEnd!).toISOString(), expectedT2);
+      assert.equal(await checkAuditCount(s10.companyId, 'PAYMENT_APPROVED'), 2, 'Only new + renewal approvals should be audited');
+      console.log('  PASS  PG Scenario 10: stale upgrade waiting on early renewal -> 409 PREPAID_RENEWAL_UPGRADE_REQUIRES_REVIEW rollback, prepaid period preserved');
+    }
+
+    console.log('ALL 10 REAL POSTGRESQL MULTI-CONNECTION CONCURRENCY SCENARIOS PASSED.');
     console.log(`NOTE: Isolated test records tagged with runTag="${runTag}". Drop/recreate disposable DB for full cleanup (audit trigger intentionally blocks DELETE).`);
   } finally {
     await pool.end();

@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import { useEntitlements } from './EntitlementsContext';
 import type { TransactionSuccessPayload } from '../components/modals/TransactionSuccessModal';
 import {
   Account,
@@ -910,6 +911,27 @@ const toBackendId = (v?: string | number | null): number | null => {
 };
 
 export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  const {
+    loaded: entitlementsLoaded,
+    hasEntitlement,
+    hasAnyEntitlement,
+  } = useEntitlements();
+  const canLoadContracts = entitlementsLoaded && hasEntitlement('printing.contracts');
+  const canLoadExamPapers =
+    entitlementsLoaded && hasAnyEntitlement(['printing.exams.basic', 'printing.exams']);
+  const canLoadPayrollRuns = entitlementsLoaded && hasEntitlement('payroll.malawi');
+  const entitlementsRef = React.useRef({
+    loaded: entitlementsLoaded,
+    contracts: canLoadContracts,
+    examPapers: canLoadExamPapers,
+    payrollRuns: canLoadPayrollRuns,
+  });
+  entitlementsRef.current = {
+    loaded: entitlementsLoaded,
+    contracts: canLoadContracts,
+    examPapers: canLoadExamPapers,
+    payrollRuns: canLoadPayrollRuns,
+  };
   /**
    * Load presentation preferences only.
    *
@@ -1659,31 +1681,67 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
       setCustomers(list.map(mapApiCustomer));
     });
 
-  const refreshPrintingContractsFromBackend = () =>
-    runFinancialLoad('printingContracts', async () => {
+  const markDomainReadyEmpty = (domain: FinancialDataDomain) => {
+    setFinancialData(prev => ({
+      ...prev,
+      [domain]: {
+        status: 'ready',
+        refreshing: false,
+        stale: false,
+        loadedAt: new Date().toISOString(),
+        error: null,
+      },
+    }));
+  };
+
+  const refreshPrintingContractsFromBackend = () => {
+    if (!entitlementsRef.current.loaded) return Promise.resolve();
+    if (!entitlementsRef.current.contracts) {
+      setPrintingContracts([]);
+      markDomainReadyEmpty('printingContracts');
+      return Promise.resolve();
+    }
+    return runFinancialLoad('printingContracts', async () => {
       const list = await printingApi.listContracts();
       setPrintingContracts(list.map(mapApiContract));
     });
+  };
 
-  const refreshExamPapersFromBackend = () =>
-    runFinancialLoad('examPapers', async () => {
+  const refreshExamPapersFromBackend = () => {
+    if (!entitlementsRef.current.loaded) return Promise.resolve();
+    if (!entitlementsRef.current.examPapers) {
+      setExamPapers([]);
+      markDomainReadyEmpty('examPapers');
+      return Promise.resolve();
+    }
+    return runFinancialLoad('examPapers', async () => {
       const list = await printingApi.listExamPapers();
       setExamPapers(list.map(mapApiExamPaper));
     });
+  };
 
   useEffect(() => {
     refreshCustomersFromBackend();
-    refreshPrintingContractsFromBackend();
-    refreshExamPapersFromBackend();
     const handler = () => {
       refreshCustomersFromBackend();
-      refreshPrintingContractsFromBackend();
-      refreshExamPapersFromBackend();
     };
     window.addEventListener(ACCOUNTING_UPDATED_EVENT, handler);
     return () => window.removeEventListener(ACCOUNTING_UPDATED_EVENT, handler);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!entitlementsLoaded) return;
+    void refreshPrintingContractsFromBackend();
+    void refreshExamPapersFromBackend();
+    const handler = () => {
+      void refreshPrintingContractsFromBackend();
+      void refreshExamPapersFromBackend();
+    };
+    window.addEventListener(ACCOUNTING_UPDATED_EVENT, handler);
+    return () => window.removeEventListener(ACCOUNTING_UPDATED_EVENT, handler);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entitlementsLoaded, canLoadContracts, canLoadExamPapers]);
 
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   // Estimates are server-owned (`commercialApi.listEstimates`) but no view
@@ -1709,8 +1767,14 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
       setEmployees(list.map(mapApiEmployeeToEmployee));
     });
 
-  const refreshPayrollRunsFromBackend = () =>
-    runFinancialLoad('payrollRuns', async () => {
+  const refreshPayrollRunsFromBackend = () => {
+    if (!entitlementsRef.current.loaded) return Promise.resolve();
+    if (!entitlementsRef.current.payrollRuns) {
+      setPayrollRuns([]);
+      markDomainReadyEmpty('payrollRuns');
+      return Promise.resolve();
+    }
+    return runFinancialLoad('payrollRuns', async () => {
       const runs = await payrollApi.listRuns();
       const mapped: PayrollRun[] = (runs as any[]).map((r) => ({
         id: String(r.id),
@@ -1728,17 +1792,27 @@ export const AccountingProvider: React.FC<{ children: ReactNode }> = ({ children
       }));
       setPayrollRuns(mapped);
     });
+  };
 
   useEffect(() => {
     refreshEmployeesFromBackend();
-    refreshPayrollRunsFromBackend();
     const handler = () => {
       refreshEmployeesFromBackend();
-      refreshPayrollRunsFromBackend();
     };
     window.addEventListener(ACCOUNTING_UPDATED_EVENT, handler);
     return () => window.removeEventListener(ACCOUNTING_UPDATED_EVENT, handler);
   }, []);
+
+  useEffect(() => {
+    if (!entitlementsLoaded) return;
+    void refreshPayrollRunsFromBackend();
+    const handler = () => {
+      void refreshPayrollRunsFromBackend();
+    };
+    window.addEventListener(ACCOUNTING_UPDATED_EVENT, handler);
+    return () => window.removeEventListener(ACCOUNTING_UPDATED_EVENT, handler);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entitlementsLoaded, canLoadPayrollRuns]);
   const [journalEntries, setJournalEntries] = useState<JournalEntry[]>([]);
   const [bankTransactions, setBankTransactions] = useState<BankTransaction[]>([]);
   const [reconciliations, setReconciliations] = useState<BankReconciliation[]>([]);

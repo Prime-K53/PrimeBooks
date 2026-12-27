@@ -327,6 +327,8 @@ export type PlanTransitionAction =
   | 'trial_preview'
   | 'payment_activation';
 
+export type PlanEligibilityStage = 'quote' | 'invoice' | 'submit' | 'approve' | 'schedule' | 'apply';
+
 export type PlanEligibilitySnapshot = Pick<
   SubscriptionPlan,
   'id' | 'slug' | 'sortOrder' | 'monthlyPrice' | 'annualPrice' | 'isActive' | 'isQuoteOnly'
@@ -340,6 +342,22 @@ export interface PlanEligibilityResult {
   code?: string;
   message?: string;
 }
+
+export interface PlanTransitionOptionDTO {
+  planId: number;
+  planSlug: string;
+  billingCycle: 'monthly' | 'annual';
+  action: 'new' | 'renewal' | 'upgrade_proration' | 'downgrade' | 'none';
+  label: string;
+  allowed: boolean;
+  requiresPayment: boolean;
+  effectiveTiming: string;
+  code?: string;
+  reason?: string;
+}
+
+export const ANNUAL_TO_MONTHLY_MIDTERM_DISABLED_MESSAGE =
+  'Switching from annual to monthly billing is not allowed mid-term. Your annual plan remains active until the end of the current paid period.';
 
 function planGrantsAdditionalEntitlements(
   currentFeatures: Record<string, unknown> | undefined,
@@ -355,20 +373,41 @@ function planGrantsAdditionalEntitlements(
   return false;
 }
 
+export function isAnnualToMonthlyMidTermSwitch(params: {
+  effectiveStatus: SubscriptionStatus;
+  currentBillingCycle: string | null | undefined;
+  targetBillingCycle: string | null | undefined;
+}): boolean {
+  return (
+    (params.effectiveStatus === 'active' || params.effectiveStatus === 'grace') &&
+    String(params.currentBillingCycle || '').trim().toLowerCase() === 'annual' &&
+    String(params.targetBillingCycle || '').trim().toLowerCase() === 'monthly'
+  );
+}
+
 /**
  * Single authoritative plan transition eligibility evaluator.
- * Shared across invoice creation, upgrade proration, downgrade scheduling,
- * scheduled downgrade application (both read-time resolver and persisted sync),
- * trial preview switching, and payment activation.
+ * Shared across upgrade quotes, invoice creation, manual payment submission,
+ * manual payment approval/activation, downgrade scheduling, scheduled downgrade
+ * application (both read-time resolver and persisted sync), trial preview
+ * switching, and UI transition previews.
  */
 export function evaluatePlanTransitionEligibility(params: {
   action: PlanTransitionAction;
+  stage?: PlanEligibilityStage;
+  effectiveStatus?: SubscriptionStatus;
   currentPlan?: PlanEligibilitySnapshot | null;
   targetPlan: PlanEligibilitySnapshot | null;
   currentBillingCycle?: BillingCycle;
   targetBillingCycle?: BillingCycle;
+  currentPeriodStart?: Date | string | null;
+  currentPeriodEnd?: Date | string | null;
+  expectedPeriodEnd?: Date | string | null;
   isPlatformAdmin?: boolean;
+  isManualPayment?: boolean;
+  invoiceType?: 'new' | 'renewal' | 'upgrade_proration' | 'addon' | 'top_up';
   requireNonZeroPrice?: boolean;
+  now?: Date;
 }): PlanEligibilityResult {
   const target = params.targetPlan;
   if (!target) {
@@ -383,23 +422,77 @@ export function evaluatePlanTransitionEligibility(params: {
     };
   }
 
+  const now = params.now ?? new Date();
   const isPlatform = Boolean(params.isPlatformAdmin);
+  const isManual = params.isManualPayment ?? (params.stage === 'submit' || params.stage === 'approve');
+  const effectiveStatus = params.effectiveStatus;
   const current = params.currentPlan ?? null;
-  const currentCycle = params.currentBillingCycle || 'monthly';
-  const targetCycle = params.targetBillingCycle || currentCycle;
+  const currentCycle = (String(params.currentBillingCycle || 'monthly').trim().toLowerCase() || 'monthly') as BillingCycle;
+  const targetCycle = (String(params.targetBillingCycle || currentCycle).trim().toLowerCase() || currentCycle) as BillingCycle;
 
   // Trial preview switching explicitly allows previewing any active tier without resetting the trial clock.
   if (params.action === 'trial_preview') {
+    if (effectiveStatus && effectiveStatus !== 'trial') {
+      return {
+        allowed: false,
+        statusCode: 409,
+        code: 'TRIAL_REQUIRED',
+        message: 'Preview plan switching is only available during an active trial.',
+      };
+    }
     return { allowed: true };
   }
 
-  // Payment verification runs under platform authority for already-issued invoices (including approved quotes).
-  if (params.action === 'payment_activation') {
+  // Suspended workspaces cannot perform commercial transitions or manual payments.
+  if (
+    effectiveStatus === 'suspended' &&
+    (isManual || !isPlatform || params.action !== 'payment_activation')
+  ) {
+    const suspendedMessages: Partial<Record<PlanEligibilityStage, string>> = {
+      quote: 'Upgrade quotes are unavailable while the workspace is suspended.',
+      submit: 'Manual payments cannot be submitted while the subscription is suspended.',
+      approve: 'Suspended subscriptions cannot bypass suspension via payment approval; reactivate the subscription or reject this payment.',
+      schedule: "Scheduled plan changes cannot be created while subscription is 'suspended'.",
+    };
+    return {
+      allowed: false,
+      statusCode: 409,
+      code: 'SUBSCRIPTION_SUSPENDED',
+      message:
+        (params.stage ? suspendedMessages[params.stage] : undefined) ||
+        'Subscription actions are blocked while the workspace is suspended.',
+    };
+  }
+
+  // Normalize payment_activation into its concrete invoice transition when provided.
+  const effectiveAction: PlanTransitionAction =
+    params.action === 'payment_activation'
+      ? params.invoiceType === 'new' ||
+        params.invoiceType === 'renewal' ||
+        params.invoiceType === 'upgrade_proration'
+        ? params.invoiceType
+        : 'payment_activation'
+      : params.action;
+
+  // Direct non-invoice payment_activation (e.g. platform admin override / addon / top_up).
+  if (effectiveAction === 'payment_activation') {
     return { allowed: true };
   }
 
-  // Quote-only plans cannot be self-selected for new, renewal, upgrade proration, or downgrade workflows.
-  if (target.isQuoteOnly && !isPlatform) {
+  // Direct platform admin activation/renewal bypasses self-service cycle/quote restrictions,
+  // but upgrade_proration must still protect prepaid future periods from being shortened/overwritten.
+  if (
+    params.action === 'payment_activation' &&
+    isPlatform &&
+    !isManual &&
+    effectiveAction !== 'upgrade_proration'
+  ) {
+    return { allowed: true };
+  }
+
+  // Quote-only plans cannot be self-selected, though platform-approved pre-issued invoices may activate.
+  const isPaymentActivationFlow = params.action === 'payment_activation';
+  if (target.isQuoteOnly && !isPlatform && !(isPaymentActivationFlow && params.stage === 'submit')) {
     return {
       allowed: false,
       statusCode: 409,
@@ -409,7 +502,7 @@ export function evaluatePlanTransitionEligibility(params: {
   }
 
   // Scheduled downgrades must NEVER activate a quote-only plan automatically.
-  if (params.action === 'scheduled_downgrade_apply' && target.isQuoteOnly) {
+  if (effectiveAction === 'scheduled_downgrade_apply' && target.isQuoteOnly) {
     return {
       allowed: false,
       statusCode: 409,
@@ -422,7 +515,72 @@ export function evaluatePlanTransitionEligibility(params: {
   const targetAnnualCents = parseMoneyCents(target.annualPrice);
   const targetCycleCents = targetCycle === 'annual' ? targetAnnualCents : targetMonthlyCents;
 
-  if (params.action === 'new' || params.action === 'renewal') {
+  // ── 'new' subscription flow ────────────────────────────────────────────────
+  if (effectiveAction === 'new') {
+    if (effectiveStatus === 'active' || effectiveStatus === 'grace') {
+      return {
+        allowed: false,
+        statusCode: 409,
+        code: 'SUBSCRIPTION_ALREADY_ACTIVE',
+        message:
+          isManual
+            ? "A 'new' subscription invoice cannot be applied while the subscription is active or in grace. Review this payment manually."
+            : "A 'new' subscription invoice cannot be created while the subscription is active or in grace. Use renewal, upgrade proration, or scheduled downgrade instead.",
+      };
+    }
+    if (params.requireNonZeroPrice && !isPlatform && targetCycleCents <= 0n) {
+      return {
+        allowed: false,
+        statusCode: 409,
+        code: 'PLAN_PRICE_NOT_CONFIGURED',
+        message: 'Self-service checkout requires a configured non-zero plan price.',
+      };
+    }
+    // Cancelled, read_only, pending_payment, and trial customers MAY start a new annual or monthly subscription.
+    return { allowed: true };
+  }
+
+  // ── 'renewal' flow ─────────────────────────────────────────────────────────
+  if (effectiveAction === 'renewal') {
+    if (
+      effectiveStatus &&
+      isAnnualToMonthlyMidTermSwitch({
+        effectiveStatus,
+        currentBillingCycle: currentCycle,
+        targetBillingCycle: targetCycle,
+      })
+    ) {
+      return {
+        allowed: false,
+        statusCode: 409,
+        code: isManual && params.stage === 'approve' ? 'RENEWAL_PLAN_MISMATCH' : 'BILLING_CYCLE_SWITCH_DISABLED',
+        message: ANNUAL_TO_MONTHLY_MIDTERM_DISABLED_MESSAGE,
+      };
+    }
+    if (
+      effectiveStatus &&
+      isMonthlyToAnnualSwitchForExistingSubscriber({
+        effectiveStatus,
+        currentBillingCycle: currentCycle,
+        targetBillingCycle: targetCycle,
+        invoiceType: 'renewal',
+      })
+    ) {
+      return {
+        allowed: false,
+        statusCode: 409,
+        code: isManual && params.stage === 'approve' ? 'RENEWAL_PLAN_MISMATCH' : 'BILLING_CYCLE_SWITCH_DISABLED',
+        message: MONTHLY_TO_ANNUAL_SWITCH_DISABLED_MESSAGE,
+      };
+    }
+    if (isManual && current && (Number(current.id) !== Number(target.id) || currentCycle !== targetCycle)) {
+      return {
+        allowed: false,
+        statusCode: 409,
+        code: 'RENEWAL_PLAN_MISMATCH',
+        message: 'This renewal invoice does not match the current subscription plan or billing cycle. Please review before applying.',
+      };
+    }
     if (params.requireNonZeroPrice && !isPlatform && targetCycleCents <= 0n) {
       return {
         allowed: false,
@@ -434,11 +592,12 @@ export function evaluatePlanTransitionEligibility(params: {
     return { allowed: true };
   }
 
-  if (params.action === 'upgrade_proration') {
+  // ── 'upgrade_proration' flow ───────────────────────────────────────────────
+  if (effectiveAction === 'upgrade_proration') {
     if (!current) {
       return { allowed: false, statusCode: 404, code: 'PLAN_NOT_FOUND', message: 'Current subscription plan not found.' };
     }
-    if (!isPlatform && targetCycleCents <= 0n) {
+    if (params.requireNonZeroPrice && !isPlatform && targetCycleCents <= 0n) {
       return {
         allowed: false,
         statusCode: 409,
@@ -446,10 +605,82 @@ export function evaluatePlanTransitionEligibility(params: {
         message: 'Self-service checkout requires a configured non-zero plan price.',
       };
     }
+    // Check prepaid future period before pricing/activation checks so callers always get the clear prepaid review error.
+    if (
+      effectiveStatus === 'active' &&
+      hasPrepaidFuturePeriod(
+        { currentPeriodStart: params.currentPeriodStart, currentPeriodEnd: params.currentPeriodEnd },
+        now
+      )
+    ) {
+      const paidThrough = new Date(params.currentPeriodEnd!).toISOString();
+      return {
+        allowed: false,
+        statusCode: 409,
+        code: 'PREPAID_RENEWAL_UPGRADE_REQUIRES_REVIEW',
+        message:
+          params.stage === 'approve'
+            ? `Upgrade cannot be applied automatically while prepaid renewal time is active (paid through ${paidThrough}). Contact a Platform Super Administrator so your prepaid balance is preserved.`
+            : `Self-service prorated upgrades are paused while prepaid renewal time is active (paid through ${paidThrough}). Contact a Platform Super Administrator so your prepaid balance is preserved.`,
+      };
+    }
+    // Block mid-term annual -> monthly billing cycle switches across quote, invoice, submit, and approve.
+    if (
+      effectiveStatus &&
+      isAnnualToMonthlyMidTermSwitch({
+        effectiveStatus,
+        currentBillingCycle: currentCycle,
+        targetBillingCycle: targetCycle,
+      })
+    ) {
+      return {
+        allowed: false,
+        statusCode: 409,
+        code: params.stage === 'approve' ? 'UPGRADE_CYCLE_MISMATCH' : 'BILLING_CYCLE_SWITCH_DISABLED',
+        message: ANNUAL_TO_MONTHLY_MIDTERM_DISABLED_MESSAGE,
+      };
+    }
+    // Block monthly -> annual switch on existing subscribers for upgrade_proration.
+    if (
+      effectiveStatus &&
+      isMonthlyToAnnualSwitchForExistingSubscriber({
+        effectiveStatus,
+        currentBillingCycle: currentCycle,
+        targetBillingCycle: targetCycle,
+        invoiceType: 'upgrade_proration',
+      })
+    ) {
+      return {
+        allowed: false,
+        statusCode: 409,
+        code: params.stage === 'approve' ? 'UPGRADE_CYCLE_MISMATCH' : 'BILLING_CYCLE_SWITCH_DISABLED',
+        message: MONTHLY_TO_ANNUAL_SWITCH_DISABLED_MESSAGE,
+      };
+    }
+    // Require strictly higher sortOrder for upgrades across ALL stages.
     const currentCycleCents = parseMoneyCents(
       currentCycle === 'annual' ? current.annualPrice : current.monthlyPrice
     );
-    if (targetCycleCents <= currentCycleCents) {
+    if (Number(target.sortOrder) <= Number(current.sortOrder)) {
+      if (params.stage === 'approve' || (isManual && params.action === 'payment_activation')) {
+        return {
+          allowed: false,
+          statusCode: 409,
+          code: 'UPGRADE_PLAN_NOT_HIGHER',
+          message: 'This upgrade invoice would not move the subscription to a higher plan than the current plan. Please review before applying.',
+        };
+      }
+      return {
+        allowed: false,
+        statusCode: 409,
+        code: targetCycleCents <= currentCycleCents ? 'DOWNGRADE_PRORATION_FORBIDDEN' : 'UPGRADE_PLAN_NOT_HIGHER',
+        message:
+          targetCycleCents <= currentCycleCents
+            ? 'Downgrades cannot use upgrade proration.'
+            : 'Upgrades require a higher-tier plan than your current subscription.',
+      };
+    }
+    if (!isManual && !isPlatform && targetCycleCents <= currentCycleCents) {
       return {
         allowed: false,
         statusCode: 409,
@@ -457,10 +688,67 @@ export function evaluatePlanTransitionEligibility(params: {
         message: 'Downgrades cannot use upgrade proration.',
       };
     }
+    if (isManual && currentCycle !== targetCycle) {
+      return {
+        allowed: false,
+        statusCode: 409,
+        code: 'UPGRADE_CYCLE_MISMATCH',
+        message: 'This upgrade invoice would change the subscription billing cycle unexpectedly. Please review before applying.',
+      };
+    }
+    if (params.stage === 'approve' && effectiveStatus === 'active' && params.currentPeriodEnd) {
+      const curEndMs = new Date(params.currentPeriodEnd).getTime();
+      const monthsToAdd = targetCycle === 'annual' ? 12 : 1;
+      const newPeriodEnd = addCalendarMonths(now, monthsToAdd);
+      if (Number.isFinite(curEndMs) && curEndMs > newPeriodEnd.getTime()) {
+        return {
+          allowed: false,
+          statusCode: 409,
+          code: 'UPGRADE_WOULD_SHORTEN_PAID_PERIOD',
+          message: `Upgrade cannot shorten an existing paid-through period (${new Date(params.currentPeriodEnd).toISOString()}).`,
+        };
+      }
+      if (params.expectedPeriodEnd) {
+        const expectedMs = new Date(params.expectedPeriodEnd).getTime();
+        if (Number.isFinite(expectedMs) && Number.isFinite(curEndMs) && curEndMs > expectedMs) {
+          return {
+            allowed: false,
+            statusCode: 409,
+            code: 'SUBSCRIPTION_PERIOD_CHANGED',
+            message: 'Your subscription paid-through date changed after this upgrade invoice was issued. Please request a fresh review so prepaid time is preserved.',
+          };
+        }
+      }
+    }
     return { allowed: true };
   }
 
-  // action === 'downgrade' | 'scheduled_downgrade_apply'
+  // ── 'downgrade' | 'scheduled_downgrade_apply' flow ─────────────────────────
+  if (effectiveStatus === 'cancelled') {
+    return {
+      allowed: false,
+      statusCode: 409,
+      code: 'SUBSCRIPTION_CANCELLED',
+      message: "Scheduled plan changes cannot be created while subscription is 'cancelled'.",
+    };
+  }
+  if (effectiveStatus === 'read_only') {
+    return {
+      allowed: false,
+      statusCode: 409,
+      code: 'SUBSCRIPTION_READ_ONLY',
+      message: 'Downgrades cannot be scheduled or applied while your subscription is expired (read-only). Renew or start a new subscription instead.',
+    };
+  }
+  if (effectiveStatus === 'pending_payment') {
+    return {
+      allowed: false,
+      statusCode: 409,
+      code: 'SUBSCRIPTION_PENDING_PAYMENT',
+      message: 'Downgrades cannot be scheduled or applied while your subscription is awaiting payment verification.',
+    };
+  }
+
   if (!current) {
     return { allowed: false, statusCode: 404, code: 'PLAN_NOT_FOUND', message: 'Current subscription plan not found.' };
   }
@@ -521,6 +809,195 @@ export function assertPlanTransitionEligibility(
       result.code || 'PLAN_TRANSITION_NOT_ELIGIBLE'
     );
   }
+}
+
+/**
+ * Computes authoritative UI plan transition options directly from
+ * evaluatePlanTransitionEligibility so the client never re-implements billing rules.
+ */
+export function buildTenantPlanTransitions(params: {
+  effectiveStatus: SubscriptionStatus | 'missing';
+  isTestDemo: boolean;
+  hasSubscription: boolean;
+  currentPlan: PlanEligibilitySnapshot | null;
+  currentBillingCycle: BillingCycle;
+  currentPeriodStart?: Date | string | null;
+  currentPeriodEnd?: Date | string | null;
+  trialEndsAt?: Date | string | null;
+  plans: SubscriptionPlan[];
+  isPlatformAdmin?: boolean;
+  now?: Date;
+}): PlanTransitionOptionDTO[] {
+  const out: PlanTransitionOptionDTO[] = [];
+  const now = params.now ?? new Date();
+  const effectiveEnd = params.currentPeriodEnd ?? params.trialEndsAt ?? null;
+  const effectiveEndLabel = effectiveEnd ? new Date(effectiveEnd).toISOString().slice(0, 10) : 'period end';
+
+  for (const target of params.plans) {
+    for (const targetCycle of ['monthly', 'annual'] as const) {
+      if (params.isTestDemo) {
+        out.push({
+          planId: target.id,
+          planSlug: target.slug,
+          billingCycle: targetCycle,
+          action: 'none',
+          label: 'Test / Demo exempt',
+          allowed: false,
+          requiresPayment: false,
+          effectiveTiming: 'No billing action required',
+          code: 'TEST_DEMO_EXEMPT',
+          reason: 'Test / Demo workspaces are exempt from commercial billing.',
+        });
+        continue;
+      }
+      if (!params.hasSubscription || params.effectiveStatus === 'missing') {
+        out.push({
+          planId: target.id,
+          planSlug: target.slug,
+          billingCycle: targetCycle,
+          action: 'none',
+          label: 'Contact support',
+          allowed: false,
+          requiresPayment: true,
+          effectiveTiming: 'Platform provisioning required',
+          code: 'SUBSCRIPTION_NOT_FOUND',
+          reason: 'No subscription record exists for this company yet.',
+        });
+        continue;
+      }
+
+      const isSamePlanAndCycle =
+        params.currentPlan !== null &&
+        Number(params.currentPlan.id) === Number(target.id) &&
+        params.currentBillingCycle === targetCycle;
+
+      let action: 'new' | 'renewal' | 'upgrade_proration' | 'downgrade';
+      if (params.effectiveStatus === 'trial') {
+        action = 'new';
+      } else if (params.effectiveStatus === 'cancelled' || params.effectiveStatus === 'read_only') {
+        if (isSamePlanAndCycle) {
+          action = 'renewal';
+        } else {
+          action = 'new';
+        }
+      } else if (isSamePlanAndCycle) {
+        action = 'renewal';
+      } else if (params.currentPlan && Number(target.sortOrder) > Number(params.currentPlan.sortOrder)) {
+        action = 'upgrade_proration';
+      } else if (
+        params.currentPlan &&
+        Number(target.sortOrder) === Number(params.currentPlan.sortOrder) &&
+        params.currentBillingCycle === 'monthly' &&
+        targetCycle === 'annual'
+      ) {
+        action = 'upgrade_proration';
+      } else if (
+        params.currentPlan &&
+        Number(target.sortOrder) === Number(params.currentPlan.sortOrder) &&
+        params.currentBillingCycle === 'annual' &&
+        targetCycle === 'monthly'
+      ) {
+        action = 'upgrade_proration';
+      } else {
+        action = 'downgrade';
+      }
+
+      const evalRes = evaluatePlanTransitionEligibility({
+        action,
+        stage: action === 'upgrade_proration' ? 'quote' : action === 'downgrade' ? 'schedule' : 'invoice',
+        effectiveStatus: params.effectiveStatus,
+        currentPlan: params.currentPlan,
+        targetPlan: target,
+        currentBillingCycle: params.currentBillingCycle,
+        targetBillingCycle: targetCycle,
+        currentPeriodStart: params.currentPeriodStart,
+        currentPeriodEnd: params.currentPeriodEnd,
+        isPlatformAdmin: Boolean(params.isPlatformAdmin),
+        requireNonZeroPrice: action !== 'downgrade',
+        now,
+      });
+
+      if (!evalRes.allowed) {
+        const label =
+          evalRes.code === 'PLAN_INACTIVE'
+            ? 'Unavailable'
+            : evalRes.code === 'QUOTE_ONLY_PLAN'
+              ? 'Custom quote required'
+              : evalRes.code === 'PLAN_PRICE_NOT_CONFIGURED'
+                ? 'Pricing pending'
+                : evalRes.code === 'SUBSCRIPTION_SUSPENDED'
+                  ? 'Suspended'
+                  : evalRes.code === 'SUBSCRIPTION_CANCELLED'
+                    ? 'Cancelled'
+                    : 'Not eligible';
+        out.push({
+          planId: target.id,
+          planSlug: target.slug,
+          billingCycle: targetCycle,
+          action: 'none',
+          label,
+          allowed: false,
+          requiresPayment: evalRes.code === 'QUOTE_ONLY_PLAN' || evalRes.code === 'PLAN_PRICE_NOT_CONFIGURED',
+          effectiveTiming: 'Not eligible',
+          code: evalRes.code,
+          reason: evalRes.message,
+        });
+        continue;
+      }
+
+      if (action === 'new') {
+        out.push({
+          planId: target.id,
+          planSlug: target.slug,
+          billingCycle: targetCycle,
+          action: 'new',
+          label:
+            params.effectiveStatus === 'cancelled' || params.effectiveStatus === 'read_only'
+              ? targetCycle === 'annual'
+                ? 'Start annual subscription'
+                : 'Request subscription'
+              : 'Subscribe & pay',
+          allowed: true,
+          requiresPayment: true,
+          effectiveTiming: 'Activates after payment is submitted and verified',
+        });
+      } else if (action === 'renewal') {
+        out.push({
+          planId: target.id,
+          planSlug: target.slug,
+          billingCycle: targetCycle,
+          action: 'renewal',
+          label: 'Renew plan',
+          allowed: true,
+          requiresPayment: true,
+          effectiveTiming: 'Extends subscription after payment verification',
+        });
+      } else if (action === 'upgrade_proration') {
+        out.push({
+          planId: target.id,
+          planSlug: target.slug,
+          billingCycle: targetCycle,
+          action: 'upgrade_proration',
+          label: 'Upgrade (prorated)',
+          allowed: true,
+          requiresPayment: true,
+          effectiveTiming: 'Issues prorated invoice; upgrades only after payment verification',
+        });
+      } else {
+        out.push({
+          planId: target.id,
+          planSlug: target.slug,
+          billingCycle: targetCycle,
+          action: 'downgrade',
+          label: 'Schedule downgrade',
+          allowed: true,
+          requiresPayment: false,
+          effectiveTiming: `Takes effect at end of current period (${effectiveEndLabel})`,
+        });
+      }
+    }
+  }
+  return out;
 }
 
 const VALID_SUBSCRIPTION_STATUSES = new Set<SubscriptionStatus>([
@@ -626,10 +1103,13 @@ export async function syncSubscriptionLifecycleStatus(
   if (!sub) return null;
 
   // Apply a scheduled downgrade once its effective timestamp has arrived — revalidating eligibility first.
-  // Never apply scheduled changes to suspended or cancelled subscriptions.
+  // Never apply scheduled changes to suspended, cancelled, read_only, or pending_payment subscriptions.
+  const derivedBeforeDowngrade = deriveEffectiveSubscriptionStatus(sub, now);
   if (
-    sub.status !== 'suspended' &&
-    sub.status !== 'cancelled' &&
+    derivedBeforeDowngrade.status !== 'suspended' &&
+    derivedBeforeDowngrade.status !== 'cancelled' &&
+    derivedBeforeDowngrade.status !== 'read_only' &&
+    derivedBeforeDowngrade.status !== 'pending_payment' &&
     sub.pendingPlanId &&
     sub.pendingChangeEffectiveAt
   ) {
@@ -644,11 +1124,14 @@ export async function syncSubscriptionLifecycleStatus(
       ]);
       const eligibility = evaluatePlanTransitionEligibility({
         action: 'scheduled_downgrade_apply',
+        stage: 'apply',
+        effectiveStatus: derivedBeforeDowngrade.status,
         currentPlan,
         targetPlan: pendingPlan,
         currentBillingCycle: sub.billingCycle,
         targetBillingCycle: nextBillingCycle,
         isPlatformAdmin: false,
+        now,
       });
 
       if (!eligibility.allowed) {
@@ -1071,7 +1554,14 @@ export async function switchTrialPreviewPlan(
     throw new AccountingError(404, 'Subscription not found', 'SUBSCRIPTION_NOT_FOUND');
   }
   const cur = curRes.rows[0];
-  if (cur.status !== 'trial') {
+  const effective = deriveEffectiveSubscriptionStatus({
+    status: cur.status,
+    trialEndsAt: toIsoOrNull(cur.trial_ends_at),
+    currentPeriodEnd: toIsoOrNull(cur.current_period_end),
+    graceEndsAt: toIsoOrNull(cur.grace_ends_at),
+    cancelAtPeriodEnd: Boolean(cur.cancel_at_period_end),
+  });
+  if (effective.status !== 'trial') {
     throw new AccountingError(409, 'Preview plan switching is only allowed during an active trial', 'NOT_IN_TRIAL');
   }
   const target = await getPlanBySlug(tx, targetPlanSlug);
@@ -1140,6 +1630,31 @@ export function calculateUpgradeProration(params: {
 }
 
 /**
+ * Returns true when a subscription's stored billing window begins in the future,
+ * indicating one or more prepaid renewal cycles are stacked beyond the current
+ * running period. Because `subscriptions` stores only a single period window,
+ * single-period proration cannot safely reprice multi-period upgrades without
+ * losing prepaid time or inventing a multi-period pricing rule.
+ */
+export function hasPrepaidFuturePeriod(
+  sub: {
+    currentPeriodStart: Date | string | null | undefined;
+    currentPeriodEnd: Date | string | null | undefined;
+  },
+  now: Date = new Date()
+): boolean {
+  if (!sub.currentPeriodStart || !sub.currentPeriodEnd) return false;
+  const startMs = new Date(sub.currentPeriodStart).getTime();
+  const endMs = new Date(sub.currentPeriodEnd).getTime();
+  return (
+    Number.isFinite(startMs) &&
+    Number.isFinite(endMs) &&
+    startMs > now.getTime() &&
+    endMs > startMs
+  );
+}
+
+/**
  * Calendar-correct month addition in UTC (avoids fixed 30/365-day drift).
  * Clamps end-of-month dates cleanly (e.g., Jan 31 + 1 month -> Feb 28/29).
  */
@@ -1165,6 +1680,29 @@ export function addCalendarMonths(base: Date, months: number): Date {
   );
 }
 
+export const MONTHLY_TO_ANNUAL_SWITCH_DISABLED_MESSAGE =
+  'Switching from monthly to annual billing is not currently available for existing subscriptions. Contact support if you need to change your billing cycle.';
+
+export function isMonthlyToAnnualSwitchForExistingSubscriber(params: {
+  effectiveStatus: SubscriptionStatus;
+  currentBillingCycle: string | null | undefined;
+  targetBillingCycle: string | null | undefined;
+  invoiceType?: 'new' | 'renewal' | 'upgrade_proration' | 'addon' | 'top_up';
+}): boolean {
+  // Trial users may choose annual freely. Cancelled and read_only customers may start a NEW annual subscription.
+  if (params.effectiveStatus === 'trial') return false;
+  if (
+    params.invoiceType === 'new' &&
+    (params.effectiveStatus === 'cancelled' || params.effectiveStatus === 'read_only')
+  ) {
+    return false;
+  }
+  return (
+    String(params.currentBillingCycle || '').trim().toLowerCase() === 'monthly' &&
+    String(params.targetBillingCycle || '').trim().toLowerCase() === 'annual'
+  );
+}
+
 export async function activateOrRenewSubscription(
   tx: Queryable,
   params: {
@@ -1174,6 +1712,7 @@ export async function activateOrRenewSubscription(
     invoiceType?: 'new' | 'renewal' | 'upgrade_proration' | 'addon' | 'top_up';
     activationSource?: ActivationSource;
     reason?: string | null;
+    expectedPeriodEnd?: string | null;
     actor: { userId: number | null; username: string; scope: ActorScope };
     now?: Date;
   }
@@ -1195,10 +1734,35 @@ export async function activateOrRenewSubscription(
     );
   }
   const targetPlan = await getPlanById(tx, params.planId);
+  const currentPlan = await getPlanById(tx, Number(cur.plan_id));
+  const source: ActivationSource =
+    params.activationSource ??
+    (params.actor.scope === 'platform_admin' ? 'platform_admin' : 'manual_payment');
+  const effectiveCur = deriveEffectiveSubscriptionStatus(
+    {
+      status: cur.status,
+      trialEndsAt: toIsoOrNull(cur.trial_ends_at),
+      currentPeriodEnd: toIsoOrNull(cur.current_period_end),
+      graceEndsAt: toIsoOrNull(cur.grace_ends_at),
+      cancelAtPeriodEnd: Boolean(cur.cancel_at_period_end),
+    },
+    now
+  );
   assertPlanTransitionEligibility({
     action: 'payment_activation',
+    stage: 'approve',
+    effectiveStatus: effectiveCur.status,
+    currentPlan,
     targetPlan,
+    currentBillingCycle: (cur.billing_cycle as BillingCycle) || 'monthly',
+    targetBillingCycle: params.billingCycle,
+    currentPeriodStart: cur.current_period_start,
+    currentPeriodEnd: cur.current_period_end,
+    expectedPeriodEnd: params.expectedPeriodEnd ?? null,
+    invoiceType: params.invoiceType,
     isPlatformAdmin: params.actor.scope === 'platform_admin' || params.actor.scope === 'system',
+    isManualPayment: source === 'manual_payment',
+    now,
   });
   // Upgrades start immediately at `now` so credited remaining days are never double-stacked.
   const isUpgrade = params.invoiceType === 'upgrade_proration';
@@ -1212,9 +1776,6 @@ export async function activateOrRenewSubscription(
   const monthsToAdd = params.billingCycle === 'annual' ? 12 : 1;
   const periodEnd = addCalendarMonths(periodStart, monthsToAdd);
   const graceEnd = addDays(periodEnd, GRACE_PERIOD_DAYS);
-  const source: ActivationSource =
-    params.activationSource ??
-    (params.actor.scope === 'platform_admin' ? 'platform_admin' : 'manual_payment');
 
   await tx.query(
     `UPDATE subscriptions
@@ -1283,13 +1844,13 @@ export async function scheduleDowngrade(
     throw new AccountingError(404, 'Subscription not found', 'SUBSCRIPTION_NOT_FOUND');
   }
   const cur = curRes.rows[0];
-  if (cur.status === 'suspended' || cur.status === 'cancelled') {
-    throw new AccountingError(
-      409,
-      `Scheduled plan changes cannot be created while subscription is '${cur.status}'.`,
-      cur.status === 'suspended' ? 'SUBSCRIPTION_SUSPENDED' : 'SUBSCRIPTION_CANCELLED'
-    );
-  }
+  const effective = deriveEffectiveSubscriptionStatus({
+    status: cur.status,
+    trialEndsAt: toIsoOrNull(cur.trial_ends_at),
+    currentPeriodEnd: toIsoOrNull(cur.current_period_end),
+    graceEndsAt: toIsoOrNull(cur.grace_ends_at),
+    cancelAtPeriodEnd: Boolean(cur.cancel_at_period_end),
+  });
   const [currentPlan, target] = await Promise.all([
     getPlanById(tx, Number(cur.plan_id)),
     getPlanBySlug(tx, params.targetPlanSlug),
@@ -1297,6 +1858,8 @@ export async function scheduleDowngrade(
   const nextCycle = params.billingCycle || (cur.billing_cycle as BillingCycle) || 'monthly';
   assertPlanTransitionEligibility({
     action: 'downgrade',
+    stage: 'schedule',
+    effectiveStatus: effective.status,
     currentPlan,
     targetPlan: target,
     currentBillingCycle: (cur.billing_cycle as BillingCycle) || 'monthly',
@@ -1345,11 +1908,18 @@ export async function requestCancellationAtPeriodEnd(
     throw new AccountingError(404, 'Subscription not found', 'SUBSCRIPTION_NOT_FOUND');
   }
   const cur = curRes.rows[0];
-  if (cur.status === 'suspended' || cur.status === 'cancelled') {
+  const effective = deriveEffectiveSubscriptionStatus({
+    status: cur.status,
+    trialEndsAt: toIsoOrNull(cur.trial_ends_at),
+    currentPeriodEnd: toIsoOrNull(cur.current_period_end),
+    graceEndsAt: toIsoOrNull(cur.grace_ends_at),
+    cancelAtPeriodEnd: Boolean(cur.cancel_at_period_end),
+  });
+  if (effective.status === 'suspended' || effective.status === 'cancelled') {
     throw new AccountingError(
       409,
-      `Cancellation cannot be scheduled while subscription is '${cur.status}'.`,
-      cur.status === 'suspended' ? 'SUBSCRIPTION_SUSPENDED' : 'SUBSCRIPTION_CANCELLED'
+      `Cancellation cannot be scheduled while subscription is '${effective.status}'.`,
+      effective.status === 'suspended' ? 'SUBSCRIPTION_SUSPENDED' : 'SUBSCRIPTION_CANCELLED'
     );
   }
   await tx.query(
@@ -1518,14 +2088,13 @@ export async function createStandardSubscriptionInvoice(
     }
   }
 
-  if (sub.status === 'suspended') {
-    throw new AccountingError(
-      409,
-      'Subscription invoices cannot be created while the workspace is suspended.',
-      'SUBSCRIPTION_SUSPENDED'
-    );
-  }
-
+  const effectiveSub = deriveEffectiveSubscriptionStatus({
+    status: sub.status,
+    trialEndsAt: toIsoOrNull(sub.trial_ends_at),
+    currentPeriodEnd: toIsoOrNull(sub.current_period_end),
+    graceEndsAt: toIsoOrNull(sub.grace_ends_at),
+    cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end),
+  });
   const [target, platformFlag] = await Promise.all([
     getPlanBySlug(tx, resolvedSlug),
     params.isPlatformAdmin !== undefined
@@ -1535,10 +2104,14 @@ export async function createStandardSubscriptionInvoice(
 
   assertPlanTransitionEligibility({
     action: params.invoiceType,
+    stage: 'invoice',
+    effectiveStatus: effectiveSub.status,
     currentPlan: current,
     targetPlan: target,
     currentBillingCycle: (sub.billing_cycle as BillingCycle) || 'monthly',
     targetBillingCycle: params.billingCycle,
+    currentPeriodStart: sub.current_period_start,
+    currentPeriodEnd: sub.current_period_end,
     isPlatformAdmin: platformFlag,
     requireNonZeroPrice: true,
   });
@@ -1600,9 +2173,14 @@ export async function createUpgradeProrationInvoice(
   const locked = await tx.query<any>(`SELECT * FROM subscriptions WHERE company_id = $1 FOR UPDATE`, [params.companyId]);
   if (!locked.rows.length) throw new AccountingError(404, 'Subscription not found', 'SUBSCRIPTION_NOT_FOUND');
   const sub = locked.rows[0];
-  if (sub.status === 'suspended') {
-    throw new AccountingError(409, 'Upgrade invoices cannot be created while the workspace is suspended.', 'SUBSCRIPTION_SUSPENDED');
-  }
+  const now = new Date();
+  const effective = deriveEffectiveSubscriptionStatus({
+    status: sub.status,
+    trialEndsAt: toIsoOrNull(sub.trial_ends_at),
+    currentPeriodEnd: toIsoOrNull(sub.current_period_end),
+    graceEndsAt: toIsoOrNull(sub.grace_ends_at),
+    cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end),
+  }, now);
   const pending = await tx.query<{ id: number }>(`SELECT id FROM subscription_invoices WHERE company_id = $1 AND subscription_id = $2 AND invoice_type = 'upgrade_proration' AND status IN ('open','pending_verification') FOR UPDATE`, [params.companyId, Number(sub.id)]);
   if (pending.rows.length) throw new AccountingError(409, 'An upgrade-proration invoice is already awaiting payment.', 'UPGRADE_PRORATION_ALREADY_OPEN');
   const [current, target, platformFlag] = await Promise.all([
@@ -1612,22 +2190,20 @@ export async function createUpgradeProrationInvoice(
   ]);
   assertPlanTransitionEligibility({
     action: 'upgrade_proration',
+    stage: 'invoice',
+    effectiveStatus: effective.status,
     currentPlan: current,
     targetPlan: target,
     currentBillingCycle: (sub.billing_cycle as BillingCycle) || 'monthly',
     targetBillingCycle: params.billingCycle,
+    currentPeriodStart: sub.current_period_start,
+    currentPeriodEnd: sub.current_period_end,
     isPlatformAdmin: platformFlag,
     requireNonZeroPrice: true,
+    now,
   });
   const currentPrice = sub.billing_cycle === 'annual' ? current!.annualPrice : current!.monthlyPrice;
   const targetPrice = params.billingCycle === 'annual' ? target!.annualPrice : target!.monthlyPrice;
-  const effective = deriveEffectiveSubscriptionStatus({
-    status: sub.status,
-    trialEndsAt: toIsoOrNull(sub.trial_ends_at),
-    currentPeriodEnd: toIsoOrNull(sub.current_period_end),
-    graceEndsAt: toIsoOrNull(sub.grace_ends_at),
-    cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end),
-  });
   const proration =
     effective.status === 'active' && sub.current_period_start && sub.current_period_end
       ? calculateUpgradeProration({
@@ -1635,6 +2211,7 @@ export async function createUpgradeProrationInvoice(
           targetPeriodAmount: targetPrice,
           currentPeriodStart: new Date(sub.current_period_start),
           currentPeriodEnd: new Date(sub.current_period_end),
+          now,
         })
       : { unusedCredit: '0.00', targetCharge: targetPrice };
   const invoice = await createSubscriptionInvoice(tx, {
@@ -1645,7 +2222,13 @@ export async function createUpgradeProrationInvoice(
     billingCycle: params.billingCycle,
     subtotal: proration.targetCharge,
     prorationCredit: proration.unusedCredit,
-    metadata: { pricingSource: 'server', targetPlanSlug: target!.slug },
+    metadata: {
+      pricingSource: 'server',
+      targetPlanSlug: target!.slug,
+      quotedAt: now.toISOString(),
+      basePeriodStart: toIsoOrNull(sub.current_period_start),
+      basePeriodEnd: toIsoOrNull(sub.current_period_end),
+    },
     createdBy: params.createdBy,
     actorScope: params.actorScope ?? (platformFlag ? 'platform_admin' : 'owner'),
   });
@@ -1947,6 +2530,71 @@ export async function submitManualPayment(
   }
   if (inv.status === 'void' || inv.status === 'cancelled') {
     throw new AccountingError(409, `Invoice is not payable (${inv.status}).`, 'INVOICE_NOT_PAYABLE');
+  }
+
+  // Respect global lock order (#1 invoice -> #3 subscription): validate transition eligibility
+  // via the single shared server-side evaluator before accepting manual payment submission.
+  if (['new', 'renewal', 'upgrade_proration'].includes(inv.invoice_type)) {
+    const subRes = await tx.query<{
+      plan_id: number;
+      status: string;
+      billing_cycle: string | null;
+      trial_ends_at: unknown;
+      current_period_start: unknown;
+      current_period_end: unknown;
+      grace_ends_at: unknown;
+      cancel_at_period_end: boolean | null;
+    }>(
+      `SELECT plan_id, status, billing_cycle, trial_ends_at, current_period_start,
+              current_period_end, grace_ends_at, cancel_at_period_end
+         FROM subscriptions
+        WHERE company_id = $1 AND id = $2
+        FOR UPDATE`,
+      [params.companyId, Number(inv.subscription_id)]
+    );
+    const subRow = subRes.rows[0];
+    if (subRow) {
+      const effectiveSub = deriveEffectiveSubscriptionStatus({
+        status: subRow.status as SubscriptionStatus,
+        trialEndsAt: toIsoOrNull(subRow.trial_ends_at),
+        currentPeriodEnd: toIsoOrNull(subRow.current_period_end),
+        graceEndsAt: toIsoOrNull(subRow.grace_ends_at),
+        cancelAtPeriodEnd: Boolean(subRow.cancel_at_period_end),
+      });
+      if (effectiveSub.status === 'suspended') {
+        throw new AccountingError(
+          409,
+          'Manual payments cannot be submitted while the subscription is suspended.',
+          'SUBSCRIPTION_SUSPENDED'
+        );
+      }
+      const [currentPlan, targetPlan] = await Promise.all([
+        getPlanById(tx, Number(subRow.plan_id)),
+        inv.plan_id ? getPlanById(tx, Number(inv.plan_id)) : Promise.resolve(null),
+      ]);
+      const expectedPeriodEnd =
+        inv.invoice_type === 'upgrade_proration' &&
+        inv.metadata &&
+        typeof inv.metadata === 'object' &&
+        typeof inv.metadata.basePeriodEnd === 'string'
+          ? inv.metadata.basePeriodEnd
+          : null;
+      assertPlanTransitionEligibility({
+        action: 'payment_activation',
+        stage: 'submit',
+        effectiveStatus: effectiveSub.status,
+        currentPlan,
+        targetPlan,
+        currentBillingCycle: (subRow.billing_cycle as BillingCycle) || 'monthly',
+        targetBillingCycle: (inv.billing_cycle as BillingCycle) || 'monthly',
+        currentPeriodStart: toIsoOrNull(subRow.current_period_start),
+        currentPeriodEnd: toIsoOrNull(subRow.current_period_end),
+        expectedPeriodEnd,
+        invoiceType: inv.invoice_type as 'new' | 'renewal' | 'upgrade_proration',
+        isPlatformAdmin: params.actor.scope === 'platform_admin',
+        isManualPayment: true,
+      });
+    }
   }
 
   // Pre-check existing duplicate reference (DB unique index uq_sub_pay_normalized_ref guards races).
@@ -2277,22 +2925,59 @@ export async function verifyManualPayment(
   }
 
   // Lock #3: lock target subscription row FOR UPDATE before mutating payment/invoice.
-  const targetSubRes = await tx.query<{ id: number; status: string }>(
-    `SELECT id, status FROM subscriptions WHERE company_id = $1 AND id = $2 FOR UPDATE`,
+  const targetSubRes = await tx.query<any>(
+    `SELECT * FROM subscriptions WHERE company_id = $1 AND id = $2 FOR UPDATE`,
     [companyId, Number(inv.subscription_id)]
   );
   if (targetSubRes.rows.length === 0) {
     throw new AccountingError(404, 'Linked subscription not found', 'SUBSCRIPTION_NOT_FOUND');
   }
-  if (
-    ['new', 'renewal', 'upgrade_proration'].includes(inv.invoice_type) &&
-    targetSubRes.rows[0].status === 'suspended'
-  ) {
-    throw new AccountingError(
-      409,
-      'Suspended subscriptions cannot bypass suspension via payment approval; reactivate the subscription or reject this payment.',
-      'SUBSCRIPTION_SUSPENDED'
-    );
+  const lockedSubRow = targetSubRes.rows[0];
+  const expectedPeriodEnd =
+    inv.invoice_type === 'upgrade_proration' &&
+    inv.metadata &&
+    typeof inv.metadata === 'object' &&
+    typeof inv.metadata.basePeriodEnd === 'string'
+      ? inv.metadata.basePeriodEnd
+      : null;
+
+  const isPlanInvoice = Boolean(inv.plan_id && ['new', 'renewal', 'upgrade_proration'].includes(inv.invoice_type));
+  if (['new', 'renewal', 'upgrade_proration'].includes(inv.invoice_type)) {
+    const effectiveLocked = deriveEffectiveSubscriptionStatus({
+      status: lockedSubRow.status as SubscriptionStatus,
+      trialEndsAt: toIsoOrNull(lockedSubRow.trial_ends_at),
+      currentPeriodEnd: toIsoOrNull(lockedSubRow.current_period_end),
+      graceEndsAt: toIsoOrNull(lockedSubRow.grace_ends_at),
+      cancelAtPeriodEnd: Boolean(lockedSubRow.cancel_at_period_end),
+    });
+    if (effectiveLocked.status === 'suspended') {
+      throw new AccountingError(
+        409,
+        'Suspended subscriptions cannot bypass suspension via payment approval; reactivate the subscription or reject this payment.',
+        'SUBSCRIPTION_SUSPENDED'
+      );
+    }
+    if (isPlanInvoice) {
+      const [currentPlan, targetPlan] = await Promise.all([
+        getPlanById(tx, Number(lockedSubRow.plan_id)),
+        getPlanById(tx, Number(inv.plan_id)),
+      ]);
+      assertPlanTransitionEligibility({
+        action: 'payment_activation',
+        stage: 'approve',
+        effectiveStatus: effectiveLocked.status,
+        currentPlan,
+        targetPlan,
+        currentBillingCycle: (lockedSubRow.billing_cycle as BillingCycle) || 'monthly',
+        targetBillingCycle: (inv.billing_cycle || 'monthly') as BillingCycle,
+        currentPeriodStart: toIsoOrNull(lockedSubRow.current_period_start),
+        currentPeriodEnd: toIsoOrNull(lockedSubRow.current_period_end),
+        expectedPeriodEnd,
+        invoiceType: inv.invoice_type as 'new' | 'renewal' | 'upgrade_proration',
+        isPlatformAdmin: true,
+        isManualPayment: true,
+      });
+    }
   }
 
   try {
@@ -2322,19 +3007,14 @@ export async function verifyManualPayment(
   }
 
   let subscription: CompanySubscriptionRecord | null = null;
-  if (inv.plan_id && ['new', 'renewal', 'upgrade_proration'].includes(inv.invoice_type)) {
-    const targetPlan = await getPlanById(tx, Number(inv.plan_id));
-    assertPlanTransitionEligibility({
-      action: 'payment_activation',
-      targetPlan,
-      isPlatformAdmin: true,
-    });
+  if (isPlanInvoice) {
     subscription = await activateOrRenewSubscription(tx, {
       companyId,
       planId: Number(inv.plan_id),
       billingCycle: (inv.billing_cycle || 'monthly') as BillingCycle,
       invoiceType: inv.invoice_type as 'new' | 'renewal' | 'upgrade_proration',
       activationSource: 'manual_payment',
+      expectedPeriodEnd,
       actor: { userId: params.actor.userId, username: params.actor.username, scope: 'platform_admin' },
     });
   } else {
@@ -2368,6 +3048,159 @@ export async function verifyManualPayment(
     companyId,
     subscription,
     idempotentReplay: false,
+  };
+}
+
+export interface PlatformInvoiceEligibility {
+  allowed: boolean;
+  code?: string;
+  reason?: string;
+}
+
+export async function voidPlatformInvoice(
+  tx: Queryable,
+  params: {
+    invoiceId: number;
+    reason: string;
+    actor: { userId: number; username: string };
+  }
+) {
+  const reason = String(params.reason || '').trim();
+  if (reason.length < 3) {
+    throw new AccountingError(
+      400,
+      'A reason of at least 3 characters is required to void an invoice.',
+      'REASON_REQUIRED'
+    );
+  }
+  const invRes = await tx.query<any>(
+    `SELECT * FROM subscription_invoices WHERE id = $1 FOR UPDATE`,
+    [params.invoiceId]
+  );
+  if (invRes.rows.length === 0) {
+    throw new AccountingError(404, 'Subscription invoice not found.', 'INVOICE_NOT_FOUND');
+  }
+  const inv = invRes.rows[0];
+  const prevStatus = String(inv.status || '');
+  if (prevStatus === 'paid') {
+    throw new AccountingError(409, 'Paid invoices cannot be voided.', 'INVOICE_ALREADY_PAID');
+  }
+  if (prevStatus === 'void' || prevStatus === 'cancelled') {
+    return {
+      invoice: inv,
+      idempotentReplay: true,
+    };
+  }
+  const pendingRes = await tx.query<{ cnt: string }>(
+    `SELECT COUNT(*)::text AS cnt
+       FROM subscription_payment_submissions
+      WHERE invoice_id = $1 AND status = 'pending_verification'`,
+    [params.invoiceId]
+  );
+  if (Number(pendingRes.rows[0]?.cnt ?? 0) > 0) {
+    throw new AccountingError(
+      409,
+      'This invoice has a payment awaiting verification. Reject the pending payment before voiding the invoice.',
+      'PENDING_PAYMENT_EXISTS'
+    );
+  }
+  const updatedRes = await tx.query<any>(
+    `UPDATE subscription_invoices
+        SET status = 'void',
+            notes = CASE
+              WHEN COALESCE(notes, '') = '' THEN $2
+              ELSE notes || E'\n[VOIDED] ' || $2
+            END,
+            updated_at = NOW()
+      WHERE id = $1
+      RETURNING *`,
+    [params.invoiceId, reason]
+  );
+  const updated = updatedRes.rows[0];
+  await writeSubscriptionAuditEvent(tx, {
+    companyId: Number(inv.company_id),
+    actorUserId: params.actor.userId,
+    actorUsername: params.actor.username,
+    actorScope: 'platform_admin',
+    eventType: 'INVOICE_VOIDED',
+    entityType: 'subscription_invoices',
+    entityId: params.invoiceId,
+    previousState: { status: prevStatus, invoiceNumber: inv.invoice_number, totalAmount: inv.total_amount },
+    newState: { status: 'void', invoiceNumber: inv.invoice_number },
+    reason,
+  });
+  return {
+    invoice: updated,
+    idempotentReplay: false,
+  };
+}
+
+export function evaluatePlatformInvoiceEligibility(params: {
+  invoice: any;
+  sub: {
+    status: SubscriptionStatus;
+    plan_id: number;
+    billing_cycle: BillingCycle;
+    trial_ends_at: string | null;
+    current_period_start: string | null;
+    current_period_end: string | null;
+    grace_ends_at: string | null;
+    cancel_at_period_end: boolean;
+  } | null;
+  planById: Map<number, SubscriptionPlan>;
+  now?: Date;
+}): PlatformInvoiceEligibility {
+  const inv = params.invoice;
+  if (inv.status === 'paid' || inv.status === 'void' || inv.status === 'cancelled') {
+    return { allowed: false, code: 'INVOICE_CLOSED', reason: `Invoice is already ${inv.status}.` };
+  }
+  if (!['new', 'renewal', 'upgrade_proration'].includes(inv.invoice_type)) {
+    return { allowed: true };
+  }
+  if (!params.sub) {
+    return { allowed: false, code: 'SUBSCRIPTION_NOT_FOUND', reason: 'No subscription record exists for this company.' };
+  }
+  const now = params.now ?? new Date();
+  const effectiveSub = deriveEffectiveSubscriptionStatus(
+    {
+      status: params.sub.status,
+      trialEndsAt: toIsoOrNull(params.sub.trial_ends_at),
+      currentPeriodEnd: toIsoOrNull(params.sub.current_period_end),
+      graceEndsAt: toIsoOrNull(params.sub.grace_ends_at),
+      cancelAtPeriodEnd: Boolean(params.sub.cancel_at_period_end),
+    },
+    now
+  );
+  const currentPlan = params.planById.get(Number(params.sub.plan_id)) ?? null;
+  const targetPlan = inv.plan_id ? params.planById.get(Number(inv.plan_id)) ?? null : null;
+  const expectedPeriodEnd =
+    inv.invoice_type === 'upgrade_proration' &&
+    inv.metadata &&
+    typeof inv.metadata === 'object' &&
+    typeof inv.metadata.basePeriodEnd === 'string'
+      ? inv.metadata.basePeriodEnd
+      : null;
+
+  const evalRes = evaluatePlanTransitionEligibility({
+    action: 'payment_activation',
+    stage: 'approve',
+    effectiveStatus: effectiveSub.status,
+    currentPlan,
+    targetPlan,
+    currentBillingCycle: params.sub.billing_cycle || 'monthly',
+    targetBillingCycle: (inv.billing_cycle || 'monthly') as BillingCycle,
+    currentPeriodStart: params.sub.current_period_start,
+    currentPeriodEnd: params.sub.current_period_end,
+    expectedPeriodEnd,
+    invoiceType: inv.invoice_type as 'new' | 'renewal' | 'upgrade_proration',
+    isPlatformAdmin: true,
+    isManualPayment: true,
+    now,
+  });
+  return {
+    allowed: evalRes.allowed,
+    code: evalRes.code,
+    reason: evalRes.message,
   };
 }
 
@@ -2753,6 +3586,49 @@ export async function getPlatformSubscriptionOverview(
   const invRow = invoicesRes.rows[0];
   const payRow = paymentsRes.rows[0];
 
+  // Additive launch-readiness checks: unpriced active non-quote-only plans & ineligible open/rejected/pending invoices
+  const [allPlansForReady, actionableInvRes] = await Promise.all([
+    listPlans(tx, { activeOnly: false }),
+    tx.query<any>(
+      `SELECT i.id, i.company_id, i.invoice_type, i.plan_id, i.billing_cycle, i.status, i.metadata,
+              s.status AS sub_status, s.plan_id AS sub_plan_id, s.billing_cycle AS sub_billing_cycle,
+              s.trial_ends_at AS sub_trial_ends_at, s.current_period_start AS sub_period_start,
+              s.current_period_end AS sub_period_end, s.grace_ends_at AS sub_grace_ends_at,
+              s.cancel_at_period_end AS sub_cancel_at_period_end
+         FROM subscription_invoices i
+         LEFT JOIN subscriptions s ON s.company_id = i.company_id
+        WHERE i.status IN ('open', 'pending_verification', 'rejected')`
+    ),
+  ]);
+  const planMap = new Map(allPlansForReady.map(p => [p.id, p]));
+  const unpricedActivePlansCount = allPlansForReady.filter(
+    p =>
+      p.isActive &&
+      !p.isQuoteOnly &&
+      (parseMoneyCents(p.monthlyPrice) <= 0n || parseMoneyCents(p.annualPrice) <= 0n)
+  ).length;
+  let ineligibleOpenInvoicesCount = 0;
+  for (const row of actionableInvRes.rows) {
+    const elig = evaluatePlatformInvoiceEligibility({
+      invoice: row,
+      sub: row.sub_status
+        ? {
+            status: row.sub_status as SubscriptionStatus,
+            plan_id: Number(row.sub_plan_id),
+            billing_cycle: (row.sub_billing_cycle || 'monthly') as BillingCycle,
+            trial_ends_at: row.sub_trial_ends_at,
+            current_period_start: row.sub_period_start,
+            current_period_end: row.sub_period_end,
+            grace_ends_at: row.sub_grace_ends_at,
+            cancel_at_period_end: Boolean(row.sub_cancel_at_period_end),
+          }
+        : null,
+      planById: planMap,
+      now,
+    });
+    if (!elig.allowed) ineligibleOpenInvoicesCount += 1;
+  }
+
   return {
     generatedAt: now.toISOString(),
     expiringWithinDays: expiringDays,
@@ -2771,6 +3647,10 @@ export async function getPlatformSubscriptionOverview(
       pendingPaymentSubscriptions,
       overrideActiveCount,
       expiringWithinWindow,
+    },
+    launchReadiness: {
+      unpricedActivePlansCount,
+      ineligibleOpenInvoicesCount,
     },
     planDistribution: planDistRes.rows.map(r => ({
       planId: Number(r.plan_id),

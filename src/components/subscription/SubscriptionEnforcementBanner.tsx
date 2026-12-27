@@ -4,7 +4,8 @@ import {
   SUBSCRIPTION_NOTICE_EVENT,
   type SubscriptionNoticeDetail,
 } from '../../services/http';
-import { tenantSubscriptionsApi } from '../../services/tenantSubscriptionsApi';
+import { tenantSubscriptionsApi, type TenantCurrentSubscriptionResponse } from '../../services/tenantSubscriptionsApi';
+import { useEntitlements } from '../../context/EntitlementsContext';
 import { formatShortDate, getRemainingDays } from './tenantSubscriptionHelpers';
 
 interface SubscriptionEnforcementBannerProps {
@@ -33,83 +34,101 @@ export const SubscriptionEnforcementBanner: React.FC<SubscriptionEnforcementBann
   const [statusBanner, setStatusBanner] = useState<BannerState | null>(null);
   const [eventNotice, setEventNotice] = useState<BannerState | null>(null);
 
-  // Check current subscription once per active company switch.
+  const {
+    managed: entitlementsManaged,
+    loaded: entitlementsLoaded,
+    subscription: sharedSubscription,
+  } = useEntitlements();
+
+  // Derive banner state from a subscription summary.
+  const applySubscriptionBanner = (res: TenantCurrentSubscriptionResponse | null) => {
+    if (!res || res.isTestDemo) {
+      setStatusBanner(null);
+      return;
+    }
+    if (res.status === 'suspended') {
+      setStatusBanner({
+        tone: 'error',
+        title: 'Subscription suspended (read-only mode)',
+        message: res.subscription?.suspendedReason
+          ? `${res.subscription.suspendedReason} Contact support to resolve.`
+          : 'Operational writes are paused. Viewing and exports remain available.',
+        dismissible: false,
+      });
+    } else if (res.status === 'read_only') {
+      setStatusBanner({
+        tone: 'error',
+        title: 'Subscription expired (read-only mode)',
+        message:
+          'Viewing, reports, exports, and renewal billing remain available. Renew to restore write access.',
+        dismissible: false,
+      });
+    } else if (res.status === 'cancelled') {
+      setStatusBanner({
+        tone: 'warning',
+        title: 'Subscription cancelled (read-only mode)',
+        message: 'Existing records remain readable. Subscribe again to restore write access.',
+        dismissible: false,
+      });
+    } else if (res.status === 'missing') {
+      setStatusBanner({
+        tone: 'warning',
+        title: 'No active subscription',
+        message: 'Write operations are disabled until a subscription or trial is active.',
+        dismissible: false,
+      });
+    } else if (res.status === 'pending_payment') {
+      setStatusBanner({
+        tone: 'info',
+        title: 'Pending payment verification',
+        message: 'Paid access activates after independent payment verification.',
+        dismissible: false,
+      });
+    } else if (res.status === 'grace') {
+      setStatusBanner({
+        tone: 'warning',
+        title: 'Subscription grace period active',
+        message: `Renew before ${formatShortDate(res.graceEndsAt)} to avoid read-only mode.`,
+        dismissible: false,
+      });
+    } else if (res.status === 'trial') {
+      const days = getRemainingDays(res.trialEndsAt);
+      if (days !== null && days <= 3) {
+        setStatusBanner({
+          tone: 'warning',
+          title:
+            days === 0
+              ? 'Free trial ends today'
+              : `Free trial ends in ${days} day${days === 1 ? '' : 's'}`,
+          message: `Choose a plan before ${formatShortDate(res.trialEndsAt)} to maintain write access.`,
+          dismissible: true,
+        });
+      } else {
+        setStatusBanner(null);
+      }
+    } else {
+      setStatusBanner(null);
+    }
+  };
+
+  // Reuse shared EntitlementsContext when mounted in AuthenticatedShell; fall back
+  // to a direct check when rendered standalone (e.g. unit tests).
   useEffect(() => {
     if (!companyId) {
       setStatusBanner(null);
+      return;
+    }
+    if (entitlementsManaged) {
+      if (entitlementsLoaded) {
+        applySubscriptionBanner(sharedSubscription);
+      }
       return;
     }
     let cancelled = false;
     tenantSubscriptionsApi
       .getCurrentSubscription()
       .then(res => {
-        if (cancelled || res.isTestDemo) {
-          if (!cancelled) setStatusBanner(null);
-          return;
-        }
-        if (res.status === 'suspended') {
-          setStatusBanner({
-            tone: 'error',
-            title: 'Subscription suspended (read-only mode)',
-            message: res.subscription?.suspendedReason
-              ? `${res.subscription.suspendedReason} Contact support to resolve.`
-              : 'Operational writes are paused. Viewing and exports remain available.',
-            dismissible: false,
-          });
-        } else if (res.status === 'read_only') {
-          setStatusBanner({
-            tone: 'error',
-            title: 'Subscription expired (read-only mode)',
-            message:
-              'Viewing, reports, exports, and renewal billing remain available. Renew to restore write access.',
-            dismissible: false,
-          });
-        } else if (res.status === 'cancelled') {
-          setStatusBanner({
-            tone: 'warning',
-            title: 'Subscription cancelled (read-only mode)',
-            message: 'Existing records remain readable. Subscribe again to restore write access.',
-            dismissible: false,
-          });
-        } else if (res.status === 'missing') {
-          setStatusBanner({
-            tone: 'warning',
-            title: 'No active subscription',
-            message: 'Write operations are disabled until a subscription or trial is active.',
-            dismissible: false,
-          });
-        } else if (res.status === 'pending_payment') {
-          setStatusBanner({
-            tone: 'info',
-            title: 'Pending payment verification',
-            message: 'Paid access activates after independent payment verification.',
-            dismissible: false,
-          });
-        } else if (res.status === 'grace') {
-          setStatusBanner({
-            tone: 'warning',
-            title: 'Subscription grace period active',
-            message: `Renew before ${formatShortDate(res.graceEndsAt)} to avoid read-only mode.`,
-            dismissible: false,
-          });
-        } else if (res.status === 'trial') {
-          const days = getRemainingDays(res.trialEndsAt);
-          if (days !== null && days <= 3) {
-            setStatusBanner({
-              tone: 'warning',
-              title:
-                days === 0
-                  ? 'Free trial ends today'
-                  : `Free trial ends in ${days} day${days === 1 ? '' : 's'}`,
-              message: `Choose a plan before ${formatShortDate(res.trialEndsAt)} to maintain write access.`,
-              dismissible: true,
-            });
-          } else {
-            setStatusBanner(null);
-          }
-        } else {
-          setStatusBanner(null);
-        }
+        if (!cancelled) applySubscriptionBanner(res);
       })
       .catch(() => {
         /* non-fatal banner check; dedicated billing page surfaces full errors */
@@ -118,7 +137,7 @@ export const SubscriptionEnforcementBanner: React.FC<SubscriptionEnforcementBann
     return () => {
       cancelled = true;
     };
-  }, [companyId]);
+  }, [companyId, entitlementsManaged, entitlementsLoaded, sharedSubscription]);
 
   // Listen for live 403 subscription / entitlement / limit notices from the server.
   useEffect(() => {

@@ -450,14 +450,13 @@ async function main() {
 
       // Create invoice & payment referencing evidence, then retrieve as Platform Super Admin
       const subA = (await db.withSystemDb(tx => getCompanySubscription(tx, companyAId)))!;
-      const silverId = await db.withSystemDb(async tx => (await getPlanBySlug(tx, 'silver'))!.id);
       const inv = await db.withSystemDb(tx =>
         createSubscriptionInvoice(tx, {
           companyId: companyAId,
           subscriptionId: subA.id,
           invoiceType: 'renewal',
-          planId: silverId,
-          billingCycle: 'monthly',
+          planId: subA.planId,
+          billingCycle: subA.billingCycle || 'monthly',
           subtotal: '20000.00',
           createdBy: null,
         })

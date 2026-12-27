@@ -3,7 +3,12 @@ name: Phase 2B-2 PostgreSQL Migration Acceptance
 on:
   pull_request:
     paths:
+      - 'db/migrator.ts'
       - 'db/migrations/0172_subscription_entitlement_reconciliation*'
+      - 'db/migrations/0173_subscription_upgrade_proration_idempotency*'
+      - 'db/migrations/0174_subscription_rls_and_policy_hardening*'
+      - 'db/migrations/0175_platform_subscription_admin_hardening*'
+      - 'db/migrations/0176_subscription_invoice_idempotency*'
       - 'src/server/services/entitlements.ts'
       - 'src/server/services/subscriptionService.ts'
       - 'src/server/scheduler.ts'
@@ -46,7 +51,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run migration 0172 real PostgreSQL 16 acceptance
+      - name: Run migration 0172–0176 real PostgreSQL 16 acceptance
         env:
           TEST_POSTGRES_URL: postgresql://pms_ci:pms_ci_ephemeral_only@localhost:5432/pms_test_disposable
           TEST_POSTGRES_DISPOSABLE_CONFIRMED: 'true'

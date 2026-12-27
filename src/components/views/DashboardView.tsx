@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useAccounting } from '../../context/AccountingContext';
 import { useAuth } from '../../context/AuthContext';
+import { useEntitlements } from '../../context/EntitlementsContext';
 import { ACCOUNTING_UPDATED_EVENT } from '../../services/accountingApi';
 import { WORKSPACE_READY_EVENT } from '../../services/workspaceEvents';
 import { ApiBankTransaction, commercialApi } from '../../services/commercialApi';
@@ -99,6 +100,9 @@ export const DashboardView: React.FC = () => {
     openSettingsDestination,
   } = useAccounting();
   const { activeCompany, hasPermission, user } = useAuth();
+  const { loaded: entitlementsLoaded, hasEntitlement } = useEntitlements();
+  const canViewAnalytics = entitlementsLoaded && hasEntitlement('finance.budgets');
+  const overviewRestricted = entitlementsLoaded && !canViewAnalytics;
   const currency = getCurrencySymbol(companyProfile.currency);
   const canReadReports = hasPermission('reports:read');
   const canReadInvoices = hasPermission('invoices:read');
@@ -220,22 +224,24 @@ export const DashboardView: React.FC = () => {
     setAlertsError(null);
     setComparisonError(null);
     try {
-      const ovPromise =
-        fyStartDate && fyEndDate
+      const ovPromise = canViewAnalytics
+        ? fyStartDate && fyEndDate
           ? commercialApi.getAnalyticsOverview({ startDate: fyStartDate, endDate: fyEndDate })
-          : commercialApi.getAnalyticsOverview();
-      const comparisonPromise = previousFinancialYear
-        ? commercialApi
-            .getAnalyticsOverview({
-              startDate: previousFinancialYear.startDate,
-              endDate: comparisonEndDate,
-            })
-            .then(result => ({ result, error: null as string | null }))
-            .catch(err => ({
-              result: null,
-              error: err?.message || 'Prior-period comparison unavailable',
-            }))
-        : Promise.resolve({ result: null, error: null as string | null });
+          : commercialApi.getAnalyticsOverview()
+        : Promise.resolve(null);
+      const comparisonPromise =
+        canViewAnalytics && previousFinancialYear
+          ? commercialApi
+              .getAnalyticsOverview({
+                startDate: previousFinancialYear.startDate,
+                endDate: comparisonEndDate,
+              })
+              .then(result => ({ result, error: null as string | null }))
+              .catch(err => ({
+                result: null,
+                error: err?.message || 'Prior-period comparison unavailable',
+              }))
+          : Promise.resolve({ result: null, error: null as string | null });
       const [ov, txns, alertFeed, comparison] = await Promise.all([
         ovPromise.catch(err => {
           if (isCurrent()) setOverviewError(err?.message || 'Dashboard data unavailable');
@@ -296,6 +302,7 @@ export const DashboardView: React.FC = () => {
   }, [
     activeCompany?.id,
     canReadReports,
+    canViewAnalytics,
     fyStartDate,
     fyEndDate,
     activeFinancialYear,
@@ -305,8 +312,9 @@ export const DashboardView: React.FC = () => {
   ]);
 
   useEffect(() => {
+    if (!entitlementsLoaded) return;
     loadDashboard();
-  }, [loadDashboard]);
+  }, [entitlementsLoaded, loadDashboard]);
 
   useEffect(() => {
     const onUpdated = () => loadDashboard();
@@ -537,7 +545,7 @@ export const DashboardView: React.FC = () => {
     onClick?: () => void,
     index = 0
   ) => {
-    const tileLoading = !overview && !overviewError;
+    const tileLoading = !overview && !overviewError && !overviewRestricted;
     return (
     <button
       type="button"
@@ -582,8 +590,8 @@ export const DashboardView: React.FC = () => {
           currency={currency}
           startDate={fyStartDate}
           endDate={fyEndDate}
-          fixedTrends={overview ? glTrends : overviewError ? [] : undefined}
-          fixedLoading={!overview && !overviewError}
+          fixedTrends={overview ? glTrends : overviewError || overviewRestricted ? [] : undefined}
+          fixedLoading={!overview && !overviewError && !overviewRestricted}
           onOpenReport={() => setCurrentView('reports')}
         />
       </div>
@@ -1201,8 +1209,8 @@ export const DashboardView: React.FC = () => {
             currency={currency}
             startDate={fyStartDate}
             endDate={fyEndDate}
-            fixedTrends={overview ? glTrends : overviewError ? [] : undefined}
-            fixedLoading={!overview && !overviewError}
+            fixedTrends={overview ? glTrends : overviewError || overviewRestricted ? [] : undefined}
+            fixedLoading={!overview && !overviewError && !overviewRestricted}
             onOpenReport={() => setCurrentView('reports')}
             className="h-full"
           />

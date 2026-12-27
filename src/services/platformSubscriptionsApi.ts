@@ -83,6 +83,10 @@ export interface PlatformOverviewResponse {
     planSlug: string | null;
     expiresAt: string;
   }>;
+  launchReadiness?: {
+    unpricedActivePlansCount: number;
+    ineligibleOpenInvoicesCount: number;
+  };
 }
 
 export interface PlatformCompanyRow {
@@ -231,6 +235,15 @@ export interface PlatformInvoiceRow {
   updated_at: string;
   plan_slug: string | null;
   plan_display_name: string | null;
+  company_name?: string;
+  subscription_status?: string | null;
+  subscription_billing_cycle?: string | null;
+  pending_payment_count?: number;
+  eligibility?: {
+    allowed: boolean;
+    code?: string;
+    reason?: string;
+  };
 }
 
 export interface PlatformPaymentRow {
@@ -454,10 +467,16 @@ export const platformSubscriptionsApi = {
     limit?: number;
     status?: string;
     companyId?: number;
+    paymentMethod?: string;
+    search?: string;
+    amountMismatch?: boolean;
     sortDir?: 'asc' | 'desc';
   }) {
     return requestJson<{ payments: PlatformPaymentRow[]; pagination: PaginationMeta }>(
-      `/api/platform/payments${buildQuery(params)}`
+      `/api/platform/payments${buildQuery({
+        ...params,
+        amountMismatch: params.amountMismatch ? 'true' : undefined,
+      })}`
     );
   },
 
@@ -466,9 +485,38 @@ export const platformSubscriptionsApi = {
     limit?: number;
     status?: 'approved' | 'rejected' | '';
     companyId?: number;
+    paymentMethod?: string;
+    search?: string;
   }) {
     return requestJson<{ history: PlatformPaymentRow[]; pagination: PaginationMeta }>(
       `/api/platform/payments/history${buildQuery(params)}`
+    );
+  },
+
+  listInvoices(params: {
+    page?: number;
+    limit?: number;
+    status?: string;
+    invoiceType?: string;
+    companyId?: number;
+    eligibility?: 'all' | 'eligible' | 'ineligible';
+    search?: string;
+  }) {
+    return requestJson<{
+      invoices: PlatformInvoiceRow[];
+      pagination: PaginationMeta;
+      ineligibleOpenCount: number;
+    }>(`/api/platform/invoices${buildQuery(params)}`);
+  },
+
+  voidInvoice(invoiceId: number, payload: { reason: string }, idempotencyKey?: string) {
+    return requestJson<{ invoice: PlatformInvoiceRow; idempotentReplay?: boolean }>(
+      `/api/platform/invoices/${invoiceId}/void`,
+      {
+        method: 'POST',
+        headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+        body: JSON.stringify(payload),
+      }
     );
   },
 

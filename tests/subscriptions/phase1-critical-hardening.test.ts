@@ -363,15 +363,28 @@ async function main() {
           subtotal: '5000.00',
           createdBy: ids.ownerAId,
         });
-        const p = await submitManualPayment(tx, {
-          companyId: ids.companyAId,
-          invoiceId: Number(inv.id),
-          paymentMethod: 'bank_transfer',
-          paymentReference: 'P1H-INACTIVE-PLAN-REF',
-          amountPaid: '5000.00',
-          actor: { userId: ids.ownerAId, username: 'p1h_owner_a', scope: 'owner' },
-        });
-        return p;
+        await assert.rejects(
+          () =>
+            submitManualPayment(tx, {
+              companyId: ids.companyAId,
+              invoiceId: Number(inv.id),
+              paymentMethod: 'bank_transfer',
+              paymentReference: 'P1H-INACTIVE-PLAN-BLK',
+              amountPaid: '5000.00',
+              actor: { userId: ids.ownerAId, username: 'p1h_owner_a', scope: 'owner' },
+            }),
+          (err: any) => err?.code === 'PLAN_INACTIVE'
+        );
+        const r = await tx.query<{ id: number }>(
+          `INSERT INTO subscription_payment_submissions (
+             company_id, subscription_id, invoice_id, payment_method, payment_reference,
+             normalized_reference, amount_paid, currency, status, submitted_by
+           ) VALUES ($1, $2, $3, 'bank_transfer', 'P1H-INACTIVE-PLAN-REF', 'P1HINACTIVEPLANREF', 5000.00, 'MWK', 'pending_verification', $4)
+           RETURNING id`,
+          [ids.companyAId, sub.id, Number(inv.id), ids.ownerAId]
+        );
+        await tx.query(`UPDATE subscription_invoices SET status = 'pending_verification' WHERE id = $1`, [Number(inv.id)]);
+        return r.rows[0];
       });
       await assert.rejects(
         () =>
