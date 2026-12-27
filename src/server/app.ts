@@ -647,7 +647,7 @@ export function createApiExpressApp(db: ServerDatabase): Express {
     const cid = (req as any).correlationId;
     if (
       err?.type === 'entity.parse.failed' ||
-      (err instanceof SyntaxError && err.status === 400 && 'body' in err)
+      (err instanceof SyntaxError && (err as SyntaxError & { status?: number }).status === 400 && 'body' in err)
     ) {
       return res.status(400).json({ error: 'Invalid JSON request body', code: 'INVALID_JSON' });
     }
