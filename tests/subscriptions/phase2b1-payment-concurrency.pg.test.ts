@@ -826,6 +826,17 @@ async function main() {
       console.log('  PASS  PG Scenario 6: 3-way concurrent approval retry -> 1 fresh, 2 idempotentReplay, 1 extension, 1 audit event');
     }
 
+    // Seed disposable test-only Silver prices before Scenario 7 (downgrade guard)
+    // and keep them in place for Scenarios 8 & 10.
+    await withTx(async tx => {
+      await tx.query(
+        `UPDATE subscription_plans
+            SET monthly_price = 50.00,
+                annual_price = 500.00
+          WHERE slug = 'silver'`
+      );
+    });
+
     // ─── Scenario 7: upgrade-proration request idempotency and obligation lock ───
     {
       const barrier = createBarrier(2);
@@ -852,16 +863,6 @@ async function main() {
       );
       console.log('  PASS  PG Scenario 7: concurrent upgrade requests -> one obligation, replay, and downgrade rejection');
     }
-
-    // Seed disposable test-only Silver prices for Scenarios 8 & 10 (after Scenarios 1-7).
-    await withTx(async tx => {
-      await tx.query(
-        `UPDATE subscription_plans
-            SET monthly_price = 50.00,
-                annual_price = 500.00
-          WHERE slug = 'silver'`
-      );
-    });
 
     // Helper to create an isolated company + trial silver subscription (+ optional evidence file & open invoice).
     const setupFreshCompany = async (label: string, withOpenNewInvoice: boolean) =>
