@@ -79,7 +79,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
       className="splash-screen"
       data-state={exiting ? 'exiting' : 'visible'}
       role="status"
-      aria-label="Printing Management System is loading"
+      aria-label="Prime Books is loading"
       aria-hidden={exiting || undefined}
       onClick={startExit}
     >
@@ -92,7 +92,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           <span className="splash-mark-wrap">
             <span aria-hidden="true" className="splash-mark-ring" />
             <span aria-hidden="true" className="splash-mark-ring splash-mark-ring-delayed" />
-            <span className="brand-mark splash-mark">PM</span>
+            <span className="brand-mark splash-mark">PB</span>
           </span>
         </div>
 
@@ -100,7 +100,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           className="splash-rise splash-wordmark"
           style={{ '--splash-delay': '140ms' } as React.CSSProperties}
         >
-          Printing Management System
+          Prime Books
         </h1>
 
         <div

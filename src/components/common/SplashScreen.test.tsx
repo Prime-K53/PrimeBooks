@@ -38,11 +38,11 @@ describe('SplashScreen', () => {
   it('renders the brand presentation in the visible state', () => {
     render(<SplashScreen onFinished={vi.fn()} />);
     const splash = screen.getByRole('status', {
-      name: 'Printing Management System is loading',
+      name: 'Prime Books is loading',
     });
     expect(splash).toHaveAttribute('data-state', 'visible');
-    expect(splash).toHaveTextContent('PM');
-    expect(splash).toHaveTextContent('Printing Management System');
+    expect(splash).toHaveTextContent('PB');
+    expect(splash).toHaveTextContent('Prime Books');
     expect(screen.getByRole('progressbar', { name: 'Loading workspace' })).toBeInTheDocument();
   });
 

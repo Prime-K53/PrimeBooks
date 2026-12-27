@@ -45,7 +45,7 @@ export const HeaderHelpContent: React.FC<HeaderHelpContentProps> = ({ compact = 
   <div className={`hdr-help${compact ? ' hdr-help-compact' : ''}`}>
     {!compact ? (
       <>
-        <div className="hdr-help-title">Printing Management System</div>
+        <div className="hdr-help-title">Prime Books</div>
         <p className="hdr-help-subtitle">Server-backed, multi-company accounting suite</p>
       </>
     ) : null}

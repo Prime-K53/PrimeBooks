@@ -34,11 +34,11 @@ const PRIME_SUFFIX = 'me';
 const BOOKS_TEXT = 'Books';
 
 /**
- * Animated PrimeBooks brand lockup reproducing the uploaded logo reveal:
+ * Animated Prime Books brand lockup reproducing the uploaded logo reveal:
  * 1. Open book pages unfold from the central spine (teal left, amber right).
  * 2. Outer amber cradle and sweeping deep-teal crescent arc wrap around it.
  * 3. White ledger lines draw on the left page; bar chart & growth arrow rise on the right.
- * 4. "PrimeBooks" reveals with a miniature open-book mark replacing the dot on "i".
+ * 4. "Prime Books" reveals with a miniature open-book mark replacing the dot on "i".
  * 5. Amber rules expand outward framing "Printing Financial System".
  *
  * Uses compositor-safe transforms, opacity, and SVG pathLength only.
@@ -243,9 +243,9 @@ export const PrimeBooksLogo: React.FC<PrimeBooksLogoProps> = ({
         />
       </svg>
 
-      {/* Wordmark: PrimeBooks (dot on "i" crowned with miniature open book) */}
+      {/* Wordmark: Prime Books (dot on "i" crowned with miniature open book) */}
       <h1
-        aria-label="PrimeBooks"
+        aria-label="Prime Books"
         className="mt-1 flex items-baseline justify-center font-extrabold leading-none tracking-[-0.03em] text-[2.85rem] sm:text-[3.85rem]"
         style={{ fontFamily: "'Plus Jakarta Sans', var(--font-sans)" }}
       >
@@ -309,7 +309,7 @@ export const PrimeBooksLogo: React.FC<PrimeBooksLogoProps> = ({
           ))}
         </span>
 
-        <span className="inline-flex items-baseline" style={{ color: AMBER }}>
+        <span className="inline-flex items-baseline ml-[0.22em]" style={{ color: AMBER }}>
           {BOOKS_TEXT.split('').map((ch, idx) => (
             <motion.span
               key={`bk-${idx}`}

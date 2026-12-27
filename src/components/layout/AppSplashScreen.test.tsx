@@ -33,10 +33,10 @@ describe('AppSplashScreen', () => {
     render(<AppSplashScreen onRevealStart={vi.fn()} />);
 
     expect(
-      screen.getByRole('status', { name: 'PrimeBooks is loading' }),
+      screen.getByRole('status', { name: 'Prime Books is loading' }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole('heading', { name: 'PrimeBooks' }),
+      screen.getByRole('heading', { name: 'Prime Books' }),
     ).toBeInTheDocument();
     expect(screen.getByText('Printing Financial System')).toBeInTheDocument();
 

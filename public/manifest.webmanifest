@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "Printing Management System",
-  "short_name": "Printing MS",
-  "description": "Server-backed, multi-company accounting and print production suite with double-entry bookkeeping, invoicing, perpetual inventory, procurement, payroll and audit controls.",
+  "name": "Prime Books",
+  "short_name": "Prime Books",
+  "description": "Prime Books — server-backed, multi-company accounting and print production suite with double-entry bookkeeping, invoicing, perpetual inventory, procurement, payroll and audit controls.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

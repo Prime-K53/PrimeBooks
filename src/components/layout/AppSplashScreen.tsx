@@ -30,7 +30,7 @@ export interface AppSplashScreenProps {
 /**
  * Total on-screen time, exit transition included. Deliberately brief: the app
  * mounts and loads behind the splash, so a long theatrical hold only delays
- * the login screen / workspace. 3.8s gives the full PrimeBooks reveal time
+ * the login screen / workspace. 3.8s gives the full Prime Books reveal time
  * to unfold and settle cleanly before exiting.
  */
 export const APP_SPLASH_TOTAL_MS = 3800;
@@ -241,11 +241,11 @@ export const AppSplashScreen: React.FC<AppSplashScreenProps> = ({
           }
           className="fixed inset-0 z-[100] flex select-none items-center justify-center overflow-hidden bg-gradient-to-b from-white via-[#FCFCFA] to-[#F4F5F3] text-[#07414C]"
         >
-          {/* Centerpiece PrimeBooks animated logo reveal */}
+          {/* Centerpiece Prime Books animated logo reveal */}
           <div className="relative z-10 w-full max-w-xl px-6">
             <div
               role="status"
-              aria-label="PrimeBooks is loading"
+              aria-label="Prime Books is loading"
               className="flex flex-col items-center text-center"
             >
               <PrimeBooksLogo reducedMotion={Boolean(prefersReducedMotion)} />

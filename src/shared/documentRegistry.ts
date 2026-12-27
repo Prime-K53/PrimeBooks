@@ -4,7 +4,7 @@
  * Single authoritative registry shared across client PDF renderers, server-side
  * PDF/print generators, QR token issuance, and public verification endpoints.
  *
- * Every PDF document type produced anywhere in the Printing Management System
+ * Every PDF document type produced anywhere in the Prime Books
  * MUST be registered here with:
  * - Stable canonical identifier (`kind`) and known aliases (`docTypes`, `aliases`)
  * - Authoritative source table / lookup strategy & official number column

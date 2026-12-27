@@ -88,7 +88,7 @@ export const CONTRACT_PRIME_CLASSIC_BLUEPRINT: LayoutBlueprint = {
         children: [
           {
             type: 'text',
-            content: 'Generated from Printing Management System',
+            content: 'Generated from Prime Books',
             style: { fontSize: 9, textAlign: 'center', color: '#94a3b8' },
           },
         ],

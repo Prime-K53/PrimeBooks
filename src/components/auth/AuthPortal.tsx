@@ -172,9 +172,9 @@ export const AuthPortal: React.FC = () => {
 
           <div className="relative space-y-7">
             <div className="flex items-center gap-3">
-              <span className="brand-mark">PM</span>
+              <span className="brand-mark">PB</span>
               <span className="text-base font-bold tracking-tight text-white">
-                Printing Management System
+                Prime Books
               </span>
             </div>
 
@@ -206,7 +206,7 @@ export const AuthPortal: React.FC = () => {
           </div>
 
           <div className="relative mt-8 border-t border-white/15 pt-5 text-2xs text-brand-200">
-            Printing Management System · Double-Entry Accounting &amp; Exam Production
+            Prime Books · Double-Entry Accounting &amp; Exam Production
           </div>
         </div>
 
