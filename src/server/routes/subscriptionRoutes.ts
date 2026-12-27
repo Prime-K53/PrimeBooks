@@ -69,6 +69,7 @@ import {
 import {
   getPlatformSellerProfileSummary,
   upsertPlatformSellerProfile,
+  validateSellerProfileRequestBody,
 } from '../services/platformSellerProfileService.ts';
 import {
   countActiveSeats,
@@ -2315,17 +2316,18 @@ export function createSubscriptionRoutes(db: ServerDatabase): Router {
   router.put('/platform/seller-profile', async (req: Request, res: Response) => {
     try {
       const auth = req.auth!;
+      const body = validateSellerProfileRequestBody(req.body);
       const result = await db.withSystemDb(async tx => {
         const updated = await upsertPlatformSellerProfile(
           tx,
           {
-            legalName: req.body?.legalName,
-            address: req.body?.address,
-            phone: req.body?.phone,
-            email: req.body?.email,
-            website: req.body?.website,
-            tpin: req.body?.tpin,
-            paymentInstructions: req.body?.paymentInstructions,
+            legalName: body.legalName,
+            address: body.address,
+            phone: body.phone,
+            email: body.email,
+            website: body.website,
+            tpin: body.tpin,
+            paymentInstructions: body.paymentInstructions,
           },
           { userId: auth.userId, username: auth.username }
         );

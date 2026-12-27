@@ -645,6 +645,12 @@ export function createApiExpressApp(db: ServerDatabase): Express {
 
   app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
     const cid = (req as any).correlationId;
+    if (
+      err?.type === 'entity.parse.failed' ||
+      (err instanceof SyntaxError && err.status === 400 && 'body' in err)
+    ) {
+      return res.status(400).json({ error: 'Invalid JSON request body', code: 'INVALID_JSON' });
+    }
     logger.error('unhandled_error', { path: req.path, method: req.method, error: err?.message || String(err) }, cid);
     res.status(500).json({ error: 'Internal server error', requestId: cid });
   });

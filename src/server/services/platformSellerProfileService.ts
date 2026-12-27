@@ -453,6 +453,38 @@ export interface UpsertPlatformSellerProfileInput {
   paymentInstructions?: unknown;
 }
 
+const SELLER_PROFILE_STRING_FIELDS: ReadonlyArray<readonly [keyof UpsertPlatformSellerProfileInput, string]> = [
+  ['legalName', 'Legal name'],
+  ['address', 'Address'],
+  ['phone', 'Phone'],
+  ['email', 'Email'],
+  ['website', 'Website'],
+  ['tpin', 'TPIN'],
+];
+
+function assertStringFieldTypes(input: UpsertPlatformSellerProfileInput): void {
+  for (const [field, label] of SELLER_PROFILE_STRING_FIELDS) {
+    const value = input[field];
+    if (value !== undefined && typeof value !== 'string') {
+      throw new AccountingError(
+        400,
+        `${label} must be a string.`,
+        'INVALID_SELLER_PROFILE'
+      );
+    }
+  }
+}
+
+/** Validates the PUT body shape (plain object) and string field value types. */
+export function validateSellerProfileRequestBody(body: unknown): UpsertPlatformSellerProfileInput {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new AccountingError(400, 'Request body must be a JSON object.', 'INVALID_SELLER_PROFILE');
+  }
+  const input = body as UpsertPlatformSellerProfileInput;
+  assertStringFieldTypes(input);
+  return input;
+}
+
 export async function upsertPlatformSellerProfile(
   tx: Queryable,
   input: UpsertPlatformSellerProfileInput,
@@ -462,6 +494,7 @@ export async function upsertPlatformSellerProfile(
   profile: PlatformSellerProfile;
   completeness: SellerProfileCompleteness;
 }> {
+  assertStringFieldTypes(input);
   const previous = await getPlatformSellerProfileRecord(tx);
   const legalName = cleanOptionalText(input.legalName, 'Legal name', 200);
   const address = cleanOptionalText(input.address, 'Address', MAX_ADDRESS_LEN);

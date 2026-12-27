@@ -29,6 +29,14 @@ const mockFinancialYears = vi.hoisted(() => ({
   }>,
 }));
 
+const mockPrintingContracts = vi.hoisted(() => ({
+  items: [] as Array<{
+    id: string;
+    status: 'draft' | 'active' | 'suspended' | 'completed' | 'exhausted' | 'cancelled' | 'voided';
+    remainingBalance: number;
+  }>,
+}));
+
 vi.mock('../../context/AccountingContext', () => ({
   useAccounting: () => ({
     companyProfile: { currency: 'ZMW' },
@@ -47,6 +55,7 @@ vi.mock('../../context/AccountingContext', () => ({
     financialYears: mockFinancialYears.items,
     setActiveFinancialYearId: vi.fn(),
     openSettingsDestination: vi.fn(),
+    printingContracts: mockPrintingContracts.items,
   }),
 }));
 
@@ -116,6 +125,14 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockCompanyState.id = 1;
   mockFinancialYears.items = [];
+  mockPrintingContracts.items = [
+    { id: 'c1', status: 'active', remainingBalance: 50000 },
+    { id: 'c2', status: 'active', remainingBalance: 45000 },
+    { id: 'c3', status: 'suspended', remainingBalance: 25000 },
+    { id: 'c4', status: 'draft', remainingBalance: 0 },
+    { id: 'c5', status: 'completed', remainingBalance: 0 },
+    { id: 'c6', status: 'cancelled', remainingBalance: 10000 },
+  ];
   setViewportWidth(1280);
   // mockReset (not just clear) so per-test mockImplementation overrides from
   // race/feed tests cannot leak into later tests.
@@ -172,14 +189,13 @@ describe('DashboardView (desktop)', () => {
     expect(screen.queryByText(/Chanda/)).not.toBeInTheDocument();
   });
 
-  it('flags expense/AP scale anomalies and shows margin as n/m instead of a meaningless percentage', async () => {
+  it('flags expense/AP scale anomalies without showing a meaningless net margin percentage', async () => {
     const { container } = render(<DashboardView />);
 
     await waitFor(() => {
       expect(screen.getByText(/Figures need review/)).toBeInTheDocument();
     });
     expect(container.textContent).toContain('263× revenue');
-    expect(screen.getByText(/margin n\/m/)).toBeInTheDocument();
     expect(container.textContent).not.toContain('-26244');
   });
 
@@ -232,10 +248,17 @@ describe('DashboardView (desktop)', () => {
     expect(screen.getByText('Overdue Balance')).toBeInTheDocument();
     expect(container.textContent).toContain('K9.8k');
     expect(container.textContent).toContain('K3.2k');
-    // All four desktop KPI values use compact money (with full values in titles).
+    // All four desktop KPI values use compact money/counts (with full values in titles).
     expect(container.textContent).toContain('K5.4k'); // Total Revenue
     expect(container.textContent).toContain('K3.3k'); // Gross Profit footer
-    expect(container.textContent).toContain('-K1.4M'); // Net Operating Income
+    expect(screen.getByText('Active Contracts')).toBeInTheDocument();
+    expect(screen.getByText('Printing contracts in force')).toBeInTheDocument();
+    expect(screen.getByText('2 active')).toBeInTheDocument();
+    expect(screen.getByText('1 suspended')).toBeInTheDocument();
+    expect(screen.getByText('1 draft')).toBeInTheDocument();
+    expect(screen.getByText('Prepaid balance')).toBeInTheDocument();
+    expect(container.textContent).toContain('K120k'); // Active Contracts prepaid balance (excludes cancelled/completed)
+    expect(screen.queryByText('Net Operating Income')).not.toBeInTheDocument();
     expect(container.textContent).toContain('K86.2k'); // Liquid Business Funds
 
     // KPI grid should no longer show Cost of Goods Sold card.
@@ -246,6 +269,26 @@ describe('DashboardView (desktop)', () => {
       new MouseEvent('click', { bubbles: true })
     );
     expect(setCurrentViewMock).toHaveBeenCalledWith('invoices');
+
+    screen.getByText('Active Contracts').closest('.kpi-card')?.dispatchEvent(
+      new MouseEvent('click', { bubbles: true })
+    );
+    expect(setCurrentViewMock).toHaveBeenCalledWith('contracts');
+  });
+
+  it('renders an empty Active Contracts KPI state when no printing contracts exist', async () => {
+    mockPrintingContracts.items = [];
+    render(<DashboardView />);
+
+    expect(await screen.findByText('Active Contracts')).toBeInTheDocument();
+    expect(screen.getByText('0 active')).toBeInTheDocument();
+    expect(screen.getByText('0 suspended')).toBeInTheDocument();
+    expect(screen.getByText('0 draft')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', {
+        name: /Active Contracts: 0 \(0 active, 0 suspended, 0 draft\), Prepaid balance K0\.00/,
+      })
+    ).toBeInTheDocument();
   });
 
   it('shows the last unpaid invoice customer and amount in the KPI footer when available', async () => {
@@ -350,7 +393,7 @@ describe('DashboardView (desktop)', () => {
       // Full KPI grid + pipeline + A/R vs A/P panel
       expect(screen.getByText('Total Revenue')).toBeInTheDocument();
       expect(screen.getByText('Unpaid Invoices')).toBeInTheDocument();
-      expect(screen.getByText('Net Operating Income')).toBeInTheDocument();
+      expect(screen.getByText('Active Contracts')).toBeInTheDocument();
       expect(screen.getByText('Liquid Business Funds')).toBeInTheDocument();
       expect(container.textContent).toContain('K9.8k');
 
@@ -445,6 +488,11 @@ describe('DashboardView (desktop)', () => {
     // Compact visible values (K5.4k) must not hide the exact amounts from AT.
     expect(screen.getByRole('button', { name: /Total Revenue: K5,400\.00/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Unpaid Invoices: K9,850\.00/ })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', {
+        name: /Active Contracts: 4 \(2 active, 1 suspended, 1 draft\), Prepaid balance K120,000\.00/,
+      })
+    ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Liquid Business Funds: K86,150\.00/ })).toBeInTheDocument();
   });
 

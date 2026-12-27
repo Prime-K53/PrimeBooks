@@ -403,7 +403,130 @@ async function main() {
     await assert0177State(true, '0177 re-UP');
     console.log('  PASS  Migration 0177 UP/idempotent/DOWN/re-UP verified seller profile RLS/no-seed & snapshot columns');
 
-    console.log('ALL REAL POSTGRESQL MIGRATION 0172–0177 ACCEPTANCE CHECKS PASSED.');
+    // 11. 0178: Trigger blocks mutation of subscription_invoices snapshot columns once set
+    const assert0178State = async (expectPresent: boolean, label: string) => {
+      const trig = await client.query(
+        `SELECT 1
+           FROM pg_trigger t
+           JOIN pg_class c ON c.oid = t.tgrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public'
+            AND c.relname = 'subscription_invoices'
+            AND t.tgname = 'trg_subscription_invoice_snapshot_immutable'
+            AND NOT t.tgisinternal`
+      );
+      assert.equal(trig.rows.length, expectPresent ? 1 : 0, `${label}: snapshot immutability trigger`);
+      const fn = await client.query(
+        `SELECT 1
+           FROM pg_proc p
+           JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'public'
+            AND p.proname = 'prevent_subscription_invoice_snapshot_mutation'`
+      );
+      assert.equal(fn.rows.length, expectPresent ? 1 : 0, `${label}: snapshot immutability function`);
+    };
+    const up8 = await migrateUp(exec, { targetVersion: '0178' });
+    assert.deepEqual(up8.applied, ['0178'], 'First apply must apply 0178 only');
+    await assert0178State(true, '0178 UP');
+
+    // Behavioural verification against real PostgreSQL
+    await client.query(`SET app.bypass_rls = 'on'`);
+    const planRes = await client.query(
+      `INSERT INTO subscription_plans (name, slug, display_name, price)
+       VALUES ('0178 Trigger Test Plan', 'trigger-0178', 'Trigger Test Plan', 0)
+       RETURNING id`
+    );
+    const planId = Number(planRes.rows[0].id);
+    const coRes = await client.query(
+      `INSERT INTO companies (slug, name, legal_name, base_currency, currency_symbol)
+       VALUES ('trigger-0178-co', 'Trigger 0178 Co', 'Trigger 0178 Co Ltd', 'MWK', 'K')
+       RETURNING id`
+    );
+    const companyId = Number(coRes.rows[0].id);
+    const subRes = await client.query(
+      `INSERT INTO subscriptions (company_id, plan_id, status)
+       VALUES ($1, $2, 'active') RETURNING id`,
+      [companyId, planId]
+    );
+    const subscriptionId = Number(subRes.rows[0].id);
+    const invRes = await client.query(
+      `INSERT INTO subscription_invoices (
+         company_id, subscription_id, invoice_number, invoice_type, plan_id,
+         billing_cycle, currency, subtotal, proration_credit, total_amount,
+         status, seller_snapshot, customer_snapshot, payment_instructions_snapshot,
+         line_description_snapshot, snapshot_version, snapshotted_at
+       ) VALUES (
+         $1, $2, 'SUB-0178-TRIG', 'renewal', $3,
+         'monthly', 'MWK', 100.00, 0.00, 100.00,
+         'open', '{"legalName":"Frozen Seller"}'::jsonb, '{"legalName":"Frozen Customer"}'::jsonb,
+         '{"bank":[],"mobileMoney":[]}'::jsonb, 'Frozen line', 1, NOW()
+       ) RETURNING id`,
+      [companyId, subscriptionId, planId]
+    );
+    const invoiceId = Number(invRes.rows[0].id);
+    await assert.rejects(
+      () =>
+        client.query(
+          `UPDATE subscription_invoices SET seller_snapshot = '{"legalName":"HACK"}'::jsonb WHERE id = $1`,
+          [invoiceId]
+        ),
+      /immutable/i
+    );
+    await assert.rejects(
+      () => client.query(`UPDATE subscription_invoices SET snapshot_version = 2 WHERE id = $1`, [invoiceId]),
+      /immutable/i
+    );
+    await client.query(
+      `UPDATE subscription_invoices SET status = 'void', notes = '[VOIDED] ok' WHERE id = $1`,
+      [invoiceId]
+    );
+    const statusRow = await client.query(
+      `SELECT status, snapshot_version, seller_snapshot FROM subscription_invoices WHERE id = $1`,
+      [invoiceId]
+    );
+    assert.equal(statusRow.rows[0].status, 'void');
+    assert.equal(Number(statusRow.rows[0].snapshot_version), 1);
+    assert.equal(statusRow.rows[0].seller_snapshot.legalName, 'Frozen Seller');
+
+    // Legacy rows with NULL snapshots can be snapshotted once, then are frozen
+    const legRes = await client.query(
+      `INSERT INTO subscription_invoices (
+         company_id, subscription_id, invoice_number, invoice_type, plan_id,
+         billing_cycle, currency, subtotal, proration_credit, total_amount, status
+       ) VALUES ($1, $2, 'SUB-0178-LEGACY', 'renewal', $3, 'monthly', 'MWK', 100.00, 0.00, 100.00, 'open')
+       RETURNING id`,
+      [companyId, subscriptionId, planId]
+    );
+    const legacyId = Number(legRes.rows[0].id);
+    await client.query(
+      `UPDATE subscription_invoices
+          SET seller_snapshot = '{"legalName":"Backfilled"}'::jsonb,
+              snapshot_version = 1,
+              snapshotted_at = NOW()
+        WHERE id = $1`,
+      [legacyId]
+    );
+    await assert.rejects(
+      () =>
+        client.query(
+          `UPDATE subscription_invoices SET seller_snapshot = '{"legalName":"Changed"}'::jsonb WHERE id = $1`,
+          [legacyId]
+        ),
+      /immutable/i
+    );
+
+    const up8Repeat = await migrateUp(exec, { targetVersion: '0178' });
+    assert.equal(up8Repeat.applied.length, 0, '0178 re-run must be idempotent');
+    assert.ok(up8Repeat.skipped.includes('0178'));
+    const down8 = await migrateDown(exec, { steps: 1 });
+    assert.deepEqual(down8.rolledBack, ['0178']);
+    await assert0178State(false, '0178 DOWN');
+    const up8Again = await migrateUp(exec, { targetVersion: '0178' });
+    assert.deepEqual(up8Again.applied, ['0178'], '0178 must re-apply after rollback');
+    await assert0178State(true, '0178 re-UP');
+    console.log('  PASS  Migration 0178 UP/idempotent/DOWN/re-UP verified snapshot immutability trigger & status/void allowance');
+
+    console.log('ALL REAL POSTGRESQL MIGRATION 0172–0178 ACCEPTANCE CHECKS PASSED.');
   } finally {
     client.release();
     await pool.end();

@@ -9,7 +9,7 @@ import { financeControlsApi } from '../../services/financeControlsApi';
 import type { DashboardAlerts } from '../../services/financeControlsApi';
 import { SalesOverviewChart } from '../charts/SalesOverviewChart';
 import { Button, EmptyState, InlineAlert, MetricTile, PageHeader, PageShell, StatCard } from '../common/ui';
-import { AnimatedCounter, AnimatedHorizontalBar } from '../animation';
+import { AnimatedCard, AnimatedCounter, AnimatedHorizontalBar, ContentReveal } from '../animation';
 import { getViewCache, setViewCache } from '../../services/viewDataCache';
 import { formatCurrency, getCurrencySymbol } from '../../utils/currency';
 import { useResponsiveHeader } from '../../hooks/useResponsiveHeader';
@@ -98,14 +98,19 @@ export const DashboardView: React.FC = () => {
     financialYears,
     setActiveFinancialYearId,
     openSettingsDestination,
+    printingContracts = [],
+    financialData,
   } = useAccounting();
   const { activeCompany, hasPermission, user } = useAuth();
   const { loaded: entitlementsLoaded, hasEntitlement } = useEntitlements();
   const canViewAnalytics = entitlementsLoaded && hasEntitlement('finance.budgets');
   const overviewRestricted = entitlementsLoaded && !canViewAnalytics;
+  const canLoadContracts = entitlementsLoaded && hasEntitlement('printing.contracts');
+  const contractsRestricted = entitlementsLoaded && !canLoadContracts;
   const currency = getCurrencySymbol(companyProfile.currency);
   const canReadReports = hasPermission('reports:read');
   const canReadInvoices = hasPermission('invoices:read');
+  const canReadContracts = hasPermission('printing:read') && canLoadContracts;
   const canCreateInvoice = hasPermission('invoices:write');
   const canEnterBill = hasPermission('bills:write');
   const greetingName = (user?.displayName?.trim().split(/\s+/)[0] || user?.username || 'Team').trim();
@@ -350,8 +355,6 @@ export const DashboardView: React.FC = () => {
   const totalCogs = Number(kpis.ytdCogs || 0);
   const totalExpenses = Number(kpis.ytdExpenses || 0);
   const grossProfit = totalIncome - totalCogs;
-  const netIncome = Number(kpis.ytdNetIncome || 0);
-  const netMargin = Number(kpis.netProfitMarginPct || 0);
   const totalCash = Number(kpis.totalBankCash || 0);
   const totalAr = Number(kpis.totalArOutstanding || 0);
   const totalAp = Number(kpis.totalApOutstanding || 0);
@@ -437,9 +440,6 @@ export const DashboardView: React.FC = () => {
   }));
 
   const creditCardDebt = Number(kpis.creditCardDebt || 0);
-  // A margin beyond ±100% (tiny revenue vs huge expenses) is not meaningful
-  // as a percentage — show "n/m" and explain via the anomaly banner instead.
-  const marginMeaningful = totalIncome > 0 && Math.abs(netMargin) <= 100;
   const opexMultiple = totalIncome > 0 ? totalExpenses / totalIncome : null;
   const showExpenseAnomaly =
     overview !== null &&
@@ -449,9 +449,6 @@ export const DashboardView: React.FC = () => {
   const previousKpis = comparisonOverview?.kpis;
   const revenueComparison = previousFinancialYear && previousKpis
     ? compareMetric(totalIncome, Number(previousKpis.ytdRevenue || 0), comparisonPeriodLabel)
-    : undefined;
-  const netIncomeComparison = previousFinancialYear && previousKpis
-    ? compareMetric(netIncome, Number(previousKpis.ytdNetIncome || 0), comparisonPeriodLabel)
     : undefined;
   const grossProfitComparison = previousFinancialYear && previousKpis
     ? compareMetric(
@@ -467,6 +464,20 @@ export const DashboardView: React.FC = () => {
     comparison
       ? `${comparison.direction === 'up' ? '↑ ' : comparison.direction === 'down' ? '↓ ' : ''}${comparison.value}`
       : '';
+
+  const contractsLoading =
+    financialData?.printingContracts?.status === 'loading' && printingContracts.length === 0;
+  const activeContractsCount = printingContracts.filter(c => c.status === 'active').length;
+  const suspendedContractsCount = printingContracts.filter(c => c.status === 'suspended').length;
+  const draftContractsCount = printingContracts.filter(c => c.status === 'draft').length;
+  const inForceContracts = printingContracts.filter(
+    c => c.status === 'active' || c.status === 'suspended' || c.status === 'draft'
+  );
+  const inForceContractsCount = inForceContracts.length;
+  const activePrepaidBalance = inForceContracts.reduce(
+    (sum, c) => sum + Number(c.remainingBalance || 0),
+    0
+  );
 
   const pipeline = overview?.pipeline as { quoted: number; inProduction: number; delivered: number } | undefined;
 
@@ -1101,50 +1112,114 @@ export const DashboardView: React.FC = () => {
             }
           />
 
-          <StatCard
-            variant="glass"
-            animationIndex={2}
-            label="Net Operating Income"
-            ariaValueLabel={formatCurrency(netIncome, currency)}
-            tone="amber"
-            icon={<Scale className="w-4 h-4" />}
-            loading={loading && !overview}
-            value={
-              <span title={formatCurrency(netIncome, currency)}>
-                <AnimatedCounter
-                  value={netIncome}
-                  delayMs={140}
-                  formatter={v => formatCompactMoney(v, currency)}
-                />
-              </span>
-            }
-            onClick={canReadReports ? () => setCurrentView('reports') : undefined}
-            trend={
-              netIncomeComparison ??
-              (marginMeaningful
+          <AnimatedCard index={2} interactive={canReadContracts} className="h-full">
+            <div
+              className={`kpi-card h-full kpi-card--amber${canReadContracts ? ' kpi-card--clickable' : ''}`}
+              {...(canReadContracts
                 ? {
-                    direction: netIncome > 0 ? 'up' : netIncome < 0 ? 'down' : 'neutral',
-                    value: `${netMargin.toFixed(1)}% margin`,
+                    role: 'button' as const,
+                    tabIndex: 0,
+                    'aria-label': `Active Contracts: ${inForceContractsCount} (${activeContractsCount} active, ${suspendedContractsCount} suspended, ${draftContractsCount} draft), Prepaid balance ${formatCurrency(activePrepaidBalance, currency)} — open details`,
+                    onClick: () => setCurrentView('contracts'),
+                    onKeyDown: (e: React.KeyboardEvent) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setCurrentView('contracts');
+                      }
+                    },
                   }
-                : undefined)
-            }
-            hint={marginMeaningful ? 'After COGS & OpEx' : 'After COGS & OpEx · margin n/m'}
-            footer={
-              <div className="kpi-meta-row">
-                <span>Total Outflows</span>
+                : {})}
+            >
+              <div className="flex items-center justify-between gap-3">
+                <span className="kpi-card-label">Active Contracts</span>
                 <span
-                  title={formatCurrency(totalCogs + totalExpenses, currency)}
-                  className="font-mono font-bold tabular-nums text-slate-800 dark:text-slate-100"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-100/90 text-amber-600 dark:bg-amber-500/20 dark:text-amber-300"
+                  aria-hidden="true"
+                >
+                  <FileText className="h-4 w-4" />
+                </span>
+              </div>
+
+              <ContentReveal
+                loading={contractsLoading}
+                fallback={<div className="skeleton loading-state-delayed h-7 w-16" aria-label="Loading active contracts" />}
+                yOffset={4}
+              >
+                <div>
+                  <div className="kpi-card-value">
+                    <AnimatedCounter
+                      value={inForceContractsCount}
+                      delayMs={140}
+                      formatter={v => Math.round(v).toString()}
+                    />
+                  </div>
+                  <p className="mt-1 text-[12.5px] font-semibold text-slate-600 dark:text-slate-300">
+                    {contractsRestricted ? 'Not included in current plan' : 'Printing contracts in force'}
+                  </p>
+                </div>
+              </ContentReveal>
+
+              {!contractsLoading && (
+                <div className="space-y-2">
+                  <div className="flex h-2 w-full items-center gap-1" aria-hidden="true">
+                    {inForceContractsCount > 0 ? (
+                      <>
+                        {activeContractsCount > 0 && (
+                          <span
+                            className="h-full rounded-full bg-emerald-500 transition-all duration-500 dark:bg-emerald-400"
+                            style={{ flexGrow: activeContractsCount }}
+                          />
+                        )}
+                        {suspendedContractsCount > 0 && (
+                          <span
+                            className="h-full rounded-full bg-amber-500 transition-all duration-500 dark:bg-amber-400"
+                            style={{ flexGrow: suspendedContractsCount }}
+                          />
+                        )}
+                        {draftContractsCount > 0 && (
+                          <span
+                            className="h-full rounded-full bg-slate-300 transition-all duration-500 dark:bg-slate-500"
+                            style={{ flexGrow: draftContractsCount }}
+                          />
+                        )}
+                      </>
+                    ) : (
+                      <span className="h-full w-full rounded-full bg-slate-200/80 dark:bg-slate-700/60" />
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] font-medium leading-tight text-slate-600 dark:text-slate-300">
+                    <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500 dark:bg-emerald-400" aria-hidden="true" />
+                      {activeContractsCount} active
+                    </span>
+                    <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500 dark:bg-amber-400" aria-hidden="true" />
+                      {suspendedContractsCount} suspended
+                    </span>
+                    <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-slate-300 dark:bg-slate-500" aria-hidden="true" />
+                      {draftContractsCount} draft
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <div className="kpi-divider" />
+              <div className="kpi-meta-row">
+                <span>Prepaid balance</span>
+                <span
+                  title={formatCurrency(activePrepaidBalance, currency)}
+                  className="rounded-full bg-amber-100/90 px-2.5 py-0.5 font-mono text-[12px] font-bold tabular-nums text-amber-800 dark:bg-amber-500/20 dark:text-amber-200"
                 >
                   <AnimatedCounter
-                    value={totalCogs + totalExpenses}
+                    value={activePrepaidBalance}
                     delayMs={210}
                     formatter={v => formatCompactMoney(v, currency)}
                   />
                 </span>
               </div>
-            }
-          />
+            </div>
+          </AnimatedCard>
 
           <StatCard
             variant="glass"
