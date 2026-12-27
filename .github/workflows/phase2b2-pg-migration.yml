@@ -1,17 +1,27 @@
 name: Phase 2B-2 PostgreSQL Migration Acceptance
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'db/migrator.ts'
+      - 'db/migrations/**'
+      - 'src/server/services/entitlements.ts'
+      - 'src/server/services/subscriptionService.ts'
+      - 'src/server/routes/subscriptionRoutes.ts'
+      - 'src/server/scheduler.ts'
+      - 'tests/subscriptions/phase2b1-payment-concurrency.pg.test.ts'
+      - 'tests/subscriptions/phase2b2-migration-0172.pg.test.ts'
+      - '.github/workflows/phase2b2-pg-migration.yml'
   pull_request:
     paths:
       - 'db/migrator.ts'
-      - 'db/migrations/0172_subscription_entitlement_reconciliation*'
-      - 'db/migrations/0173_subscription_upgrade_proration_idempotency*'
-      - 'db/migrations/0174_subscription_rls_and_policy_hardening*'
-      - 'db/migrations/0175_platform_subscription_admin_hardening*'
-      - 'db/migrations/0176_subscription_invoice_idempotency*'
+      - 'db/migrations/**'
       - 'src/server/services/entitlements.ts'
       - 'src/server/services/subscriptionService.ts'
+      - 'src/server/routes/subscriptionRoutes.ts'
       - 'src/server/scheduler.ts'
+      - 'tests/subscriptions/phase2b1-payment-concurrency.pg.test.ts'
       - 'tests/subscriptions/phase2b2-migration-0172.pg.test.ts'
       - '.github/workflows/phase2b2-pg-migration.yml'
   workflow_dispatch:

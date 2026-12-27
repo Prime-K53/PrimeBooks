@@ -125,14 +125,24 @@ function runOne(file) {
 console.log(`DB target: ${dbTargetLabel}`);
 console.log(`Running ${selected.length} test file(s) (timeout ${timeoutSec}s each)\n`);
 
+function isSkippedResult(result) {
+  return result.code === 0 && !result.timedOut && /^SKIPPED:/m.test(result.stdout);
+}
+
 const results = [];
 for (const file of selected) {
   process.stdout.write(`• ${path.relative(ROOT, file).replace(/\\/g, '/')} ... `);
   const r = await runOne(file);
   results.push(r);
-  const status = r.timedOut ? 'TIMEOUT' : r.code === 0 ? 'PASS' : 'FAIL';
+  const status = r.timedOut
+    ? 'TIMEOUT'
+    : r.code !== 0
+      ? 'FAIL'
+      : isSkippedResult(r)
+        ? 'SKIP'
+        : 'PASS';
   console.log(`${status} (${(r.durationMs / 1000).toFixed(1)}s)`);
-  if (status !== 'PASS') {
+  if (status !== 'PASS' && status !== 'SKIP') {
     const tail = (r.stdout + r.stderr).split('\n').slice(-15).join('\n');
     console.log('  ---- output tail ----');
     console.log(
@@ -145,12 +155,13 @@ for (const file of selected) {
   }
 }
 
-const passed = results.filter((r) => r.code === 0 && !r.timedOut).length;
+const skipped = results.filter(isSkippedResult).length;
+const passed = results.filter((r) => r.code === 0 && !r.timedOut && !isSkippedResult(r)).length;
 const failed = results.filter((r) => r.code !== 0 && !r.timedOut).length;
 const timeouts = results.filter((r) => r.timedOut).length;
 
 console.log('\n=== TEST RUN SUMMARY ===');
-console.log(`Files: ${results.length}  Passed: ${passed}  Failed: ${failed}  TimedOut: ${timeouts}`);
+console.log(`Files: ${results.length}  Passed: ${passed}  Skipped: ${skipped}  Failed: ${failed}  TimedOut: ${timeouts}`);
 
 if (failed > 0 || timeouts > 0) {
   console.log('\nNon-passing files:');
@@ -162,4 +173,4 @@ if (failed > 0 || timeouts > 0) {
   process.exit(1);
 }
 
-console.log('\n✅ All test files passed.');
+console.log(`\n✅ All executed test files passed${skipped > 0 ? ` (${skipped} skipped)` : ''}.`);

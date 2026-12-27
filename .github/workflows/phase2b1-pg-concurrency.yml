@@ -1,20 +1,24 @@
 name: Phase 2B-1 PostgreSQL Concurrency
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/server/services/subscriptionService.ts'
+      - 'src/server/services/entitlements.ts'
+      - 'src/server/routes/subscriptionRoutes.ts'
+      - 'db/migrator.ts'
+      - 'db/migrations/**'
+      - 'tests/subscriptions/phase2b1-payment-concurrency.pg.test.ts'
+      - 'tests/subscriptions/phase2b2-migration-0172.pg.test.ts'
+      - '.github/workflows/phase2b1-pg-concurrency.yml'
   pull_request:
     paths:
       - 'src/server/services/subscriptionService.ts'
       - 'src/server/services/entitlements.ts'
       - 'src/server/routes/subscriptionRoutes.ts'
       - 'db/migrator.ts'
-      - 'db/migrations/0163_subscription_foundation*'
-      - 'db/migrations/0170_subscription_payment_integrity*'
-      - 'db/migrations/0171_subscription_payment_idempotency_fingerprint*'
-      - 'db/migrations/0172_subscription_entitlement_reconciliation*'
-      - 'db/migrations/0173_subscription_upgrade_proration_idempotency*'
-      - 'db/migrations/0174_subscription_rls_and_policy_hardening*'
-      - 'db/migrations/0175_platform_subscription_admin_hardening*'
-      - 'db/migrations/0176_subscription_invoice_idempotency*'
+      - 'db/migrations/**'
       - 'tests/subscriptions/phase2b1-payment-concurrency.pg.test.ts'
       - 'tests/subscriptions/phase2b2-migration-0172.pg.test.ts'
       - '.github/workflows/phase2b1-pg-concurrency.yml'
