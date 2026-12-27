@@ -15,6 +15,7 @@ import { loadServerConfig } from '../../src/server/config.ts';
 import { createApiExpressApp } from '../../src/server/app.ts';
 import { hashPassword } from '../../src/server/supabaseAuth.ts';
 import { hashOpaqueToken } from '../../src/server/services/customerAgreementService.ts';
+import { seedTestSellerProfile } from '../helpers/testSellerProfile.ts';
 import {
   bootstrapPlatformSuperAdmin,
   createSubscriptionInvoice,
@@ -547,8 +548,9 @@ async function main() {
       // Convert trial to paid Diamond via invoice + verified payment (takes effect immediately)
       const diamondPlan = await db.withSystemDb(tx => getPlanBySlug(tx, 'diamond'));
       const upgradeAmount = Number(diamondPlan!.monthlyPrice) > 0 ? diamondPlan!.monthlyPrice : '150000.00';
-      const inv = await db.withSystemDb(tx =>
-        createSubscriptionInvoice(tx, {
+      const inv = await db.withSystemDb(async tx => {
+        await seedTestSellerProfile(tx, life.userId);
+        return createSubscriptionInvoice(tx, {
           companyId: life.companyId,
           subscriptionId: afterSub!.id,
           invoiceType: 'new',
@@ -556,8 +558,8 @@ async function main() {
           billingCycle: 'monthly',
           subtotal: upgradeAmount,
           createdBy: life.userId,
-        })
-      );
+        });
+      });
       const pay = await db.withSystemDb(tx =>
         submitManualPayment(tx, {
           companyId: life.companyId,

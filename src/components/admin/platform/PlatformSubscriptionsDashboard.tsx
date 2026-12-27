@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Building2,
   ClipboardList,
+  Landmark,
   Layers,
   LayoutDashboard,
   Lock,
@@ -13,6 +14,7 @@ import {
   platformSubscriptionsApi,
   type PlatformOverviewResponse,
   type PlatformPlan,
+  type PlatformSellerProfileResponse,
 } from '../../../services/platformSubscriptionsApi';
 import { useAuth } from '../../../context/AuthContext';
 import { Button, InlineAlert, LoadingState, Tabs } from '../../common/ui';
@@ -20,6 +22,7 @@ import { PlatformOverviewSection } from './PlatformOverviewSection';
 import { PlatformTenantsSection } from './PlatformTenantsSection';
 import { PlatformPlansSection } from './PlatformPlansSection';
 import { PlatformPaymentsSection } from './PlatformPaymentsSection';
+import { PlatformSellerProfileSection } from './PlatformSellerProfileSection';
 import { PlatformAuditSection } from './PlatformAuditSection';
 import { TenantSubscriptionDetailModal } from './TenantSubscriptionDetailModal';
 import { extractApiErrorInfo, type LifecycleAction } from './subscriptionUiHelpers';
@@ -29,6 +32,7 @@ type DashboardTab =
   | 'platform-tenants'
   | 'platform-plans'
   | 'platform-payments'
+  | 'platform-seller-profile'
   | 'platform-audit';
 
 type AccessState = 'checking' | 'authorized' | 'forbidden' | 'unauthenticated' | 'error';
@@ -55,6 +59,8 @@ export const PlatformSubscriptionsDashboard: React.FC = () => {
   const [paymentJumpNonce, setPaymentJumpNonce] = useState(0);
   const [refreshTick, setRefreshTick] = useState(0);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [sellerProfileSummary, setSellerProfileSummary] =
+    useState<PlatformSellerProfileResponse | null>(null);
 
   const [selectedCompanyId, setSelectedCompanyId] = useState<number | null>(null);
   const [selectedCompanyAction, setSelectedCompanyAction] = useState<LifecycleAction | null>(null);
@@ -121,6 +127,17 @@ export const PlatformSubscriptionsDashboard: React.FC = () => {
     }
   }, []);
 
+  const loadSellerProfileSummary = useCallback(async () => {
+    try {
+      const res = await platformSubscriptionsApi.getSellerProfile();
+      if (res && res.completeness && typeof res.completeness.isComplete === 'boolean') {
+        setSellerProfileSummary(res);
+      }
+    } catch {
+      // Non-fatal probe; opening the Seller profile tab displays load errors directly.
+    }
+  }, []);
+
   useEffect(() => {
     void loadOverview(expiringWindowDays, true);
   }, [expiringWindowDays, loadOverview]);
@@ -128,23 +145,34 @@ export const PlatformSubscriptionsDashboard: React.FC = () => {
   useEffect(() => {
     if (accessState === 'authorized') {
       void loadPlans();
+      void loadSellerProfileSummary();
     }
-  }, [accessState, loadPlans]);
+  }, [accessState, loadPlans, loadSellerProfileSummary]);
 
   const handleGlobalRefresh = useCallback(() => {
     void loadOverview(expiringWindowDays, false);
     void loadPlans();
+    void loadSellerProfileSummary();
     setRefreshTick(t => t + 1);
-  }, [expiringWindowDays, loadOverview, loadPlans]);
+  }, [expiringWindowDays, loadOverview, loadPlans, loadSellerProfileSummary]);
 
   const handleDataMutated = useCallback(
     (message: string) => {
       setStatusBanner(message);
       void loadOverview(expiringWindowDays, false);
       void loadPlans();
+      void loadSellerProfileSummary();
       setRefreshTick(t => t + 1);
     },
-    [expiringWindowDays, loadOverview, loadPlans]
+    [expiringWindowDays, loadOverview, loadPlans, loadSellerProfileSummary]
+  );
+
+  const handleSellerProfileSaved = useCallback(
+    (message: string, summary: PlatformSellerProfileResponse) => {
+      setSellerProfileSummary(summary);
+      setStatusBanner(message);
+    },
+    []
   );
 
   const handleOpenCompanyDetail = useCallback(
@@ -309,6 +337,27 @@ export const PlatformSubscriptionsDashboard: React.FC = () => {
         </InlineAlert>
       )}
 
+      {sellerProfileSummary &&
+        sellerProfileSummary.completeness.isComplete === false &&
+        activeTab !== 'platform-seller-profile' && (
+          <InlineAlert
+            tone="warning"
+            action={
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setActiveTab('platform-seller-profile')}
+              >
+                Configure seller profile
+              </Button>
+            }
+          >
+            <strong className="font-semibold">New subscription invoices are blocked.</strong>{' '}
+            Required seller details are missing:{' '}
+            {sellerProfileSummary.completeness.missingLabels.join(', ')}.
+          </InlineAlert>
+        )}
+
       <Tabs<DashboardTab>
         ariaLabel="Platform subscription sections"
         value={activeTab}
@@ -334,6 +383,11 @@ export const PlatformSubscriptionsDashboard: React.FC = () => {
             label: 'Payments',
             badge: pendingPaymentsCount > 0 ? pendingPaymentsCount : undefined,
             icon: <ReceiptText className="h-3.5 w-3.5" strokeWidth={1.75} />,
+          },
+          {
+            id: 'platform-seller-profile',
+            label: 'Seller profile',
+            icon: <Landmark className="h-3.5 w-3.5" strokeWidth={1.75} />,
           },
           {
             id: 'platform-audit',
@@ -386,6 +440,14 @@ export const PlatformSubscriptionsDashboard: React.FC = () => {
           initialInvoiceEligibility={invoiceEligibilityFilter}
           jumpNonce={paymentJumpNonce}
           onPaymentDecided={handleDataMutated}
+        />
+      )}
+
+      {activeTab === 'platform-seller-profile' && (
+        <PlatformSellerProfileSection
+          refreshTick={refreshTick}
+          onProfileSaved={handleSellerProfileSaved}
+          onSummaryLoaded={setSellerProfileSummary}
         />
       )}
 

@@ -91,6 +91,8 @@ export const TenantBillingWorkspaceSection: React.FC<TenantBillingWorkspaceSecti
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [downloadingEvidenceId, setDownloadingEvidenceId] = useState<number | null>(null);
   const [evidenceDownloadError, setEvidenceDownloadError] = useState<string | null>(null);
+  const [downloadingInvoicePdfId, setDownloadingInvoicePdfId] = useState<number | null>(null);
+  const [invoicePdfError, setInvoicePdfError] = useState<string | null>(null);
   const inFlightRef = useRef(false);
 
   const invoiceModalTitleId = useId();
@@ -301,6 +303,20 @@ export const TenantBillingWorkspaceSection: React.FC<TenantBillingWorkspaceSecti
     }
   };
 
+  const handleDownloadInvoicePdf = async (invoice: TenantInvoiceRow) => {
+    setDownloadingInvoicePdfId(invoice.id);
+    setInvoicePdfError(null);
+    try {
+      await tenantSubscriptionsApi.downloadInvoicePdf(invoice.id, invoice.invoice_number);
+    } catch (err) {
+      setInvoicePdfError(
+        err instanceof Error ? err.message : 'Unable to download invoice PDF.'
+      );
+    } finally {
+      setDownloadingInvoicePdfId(null);
+    }
+  };
+
   const handleDownloadEvidence = async (payment: TenantPaymentRow) => {
     setDownloadingEvidenceId(payment.id);
     setEvidenceDownloadError(null);
@@ -467,6 +483,11 @@ export const TenantBillingWorkspaceSection: React.FC<TenantBillingWorkspaceSecti
         }
         bodyClassName="p-0"
       >
+        {invoicePdfError && (
+          <div className="border-b border-slate-100 p-3 dark:border-white/[0.06]">
+            <InlineAlert tone="error">{invoicePdfError}</InlineAlert>
+          </div>
+        )}
         {invoices.length === 0 ? (
           <EmptyState
             title="No subscription invoices yet"
@@ -532,6 +553,17 @@ export const TenantBillingWorkspaceSection: React.FC<TenantBillingWorkspaceSecti
                       </td>
                       <td className="text-right">
                         <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            icon={<Download className="h-3.5 w-3.5" />}
+                            loading={downloadingInvoicePdfId === inv.id}
+                            disabled={downloadingInvoicePdfId === inv.id}
+                            onClick={() => void handleDownloadInvoicePdf(inv)}
+                            aria-label={`Download PDF for invoice ${inv.invoice_number}`}
+                          >
+                            PDF
+                          </Button>
                           <Button
                             variant="ghost"
                             size="sm"
@@ -824,10 +856,20 @@ export const TenantBillingWorkspaceSection: React.FC<TenantBillingWorkspaceSecti
                   </InlineAlert>
                 )}
 
-              {(selectedInvoice.status === 'open' || selectedInvoice.status === 'rejected') &&
-                current.status !== 'suspended' &&
-                !getInvoicePaymentBlock(selectedInvoice).blocked && (
-                  <div className="flex justify-end">
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<Download className="h-3.5 w-3.5" />}
+                  loading={downloadingInvoicePdfId === selectedInvoice.id}
+                  disabled={downloadingInvoicePdfId === selectedInvoice.id}
+                  onClick={() => void handleDownloadInvoicePdf(selectedInvoice)}
+                >
+                  Download PDF
+                </Button>
+                {(selectedInvoice.status === 'open' || selectedInvoice.status === 'rejected') &&
+                  current.status !== 'suspended' &&
+                  !getInvoicePaymentBlock(selectedInvoice).blocked && (
                     <Button
                       variant="primary"
                       size="sm"
@@ -837,8 +879,8 @@ export const TenantBillingWorkspaceSection: React.FC<TenantBillingWorkspaceSecti
                         ? 'Resubmit manual payment'
                         : 'Submit manual payment'}
                     </Button>
-                  </div>
-                )}
+                  )}
+              </div>
             </ModalBody>
           </>
         )}

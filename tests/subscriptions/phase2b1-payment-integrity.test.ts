@@ -39,6 +39,7 @@ import { createServerDatabase } from '../../src/server/db.ts';
 import { loadServerConfig } from '../../src/server/config.ts';
 import { createApiExpressApp } from '../../src/server/app.ts';
 import { migrateUp, migrateDown } from '../../db/migrator.ts';
+import { seedTestSellerProfile } from '../helpers/testSellerProfile.ts';
 import {
   bootstrapPlatformSuperAdmin,
   createSubscriptionInvoice,
@@ -222,6 +223,7 @@ async function main() {
       invoiceType: 'new' | 'renewal' | 'upgrade_proration' = 'new'
     ) => {
       return db.withSystemDb(async tx => {
+        await seedTestSellerProfile(tx, createdBy);
         const sub = await getCompanySubscription(tx, companyId);
         const plan = await getPlanBySlug(tx, planSlug);
         return createSubscriptionInvoice(tx, {

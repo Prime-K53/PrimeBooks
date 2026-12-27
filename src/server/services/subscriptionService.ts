@@ -17,6 +17,11 @@
 import crypto from 'node:crypto';
 import type { Transaction } from '@electric-sql/pglite';
 import { AccountingError } from './accountingEngine.ts';
+import {
+  buildInvoiceLineDescription,
+  loadCustomerSnapshot,
+  requireCompleteSellerProfileForInvoicing,
+} from './platformSellerProfileService.ts';
 
 export type AccountClassification = 'test_demo' | 'production';
 export type BillingCycle = 'monthly' | 'annual' | 'custom';
@@ -1964,6 +1969,30 @@ export async function createSubscriptionInvoice(
     actorScope?: ActorScope;
   }
 ) {
+  const { sellerSnapshot, paymentInstructionsSnapshot } =
+    await requireCompleteSellerProfileForInvoicing(tx);
+  const customerSnapshot = await loadCustomerSnapshot(tx, params.companyId);
+
+  let planSlug: string | null = null;
+  let planDisplayName: string | null = null;
+  if (params.planId) {
+    const planLabelRes = await tx.query<{ slug: string; display_name: string }>(
+      `SELECT slug, display_name FROM subscription_plans WHERE id = $1 LIMIT 1`,
+      [params.planId]
+    );
+    if (planLabelRes.rows.length > 0) {
+      planSlug = planLabelRes.rows[0].slug;
+      planDisplayName = planLabelRes.rows[0].display_name;
+    }
+  }
+  const lineDescriptionSnapshot = buildInvoiceLineDescription({
+    invoiceType: params.invoiceType,
+    planDisplayName,
+    planSlug,
+    metadata: params.metadata ?? null,
+    billingCycle: params.billingCycle,
+  });
+
   const subtotalCents = parseMoneyCents(params.subtotal);
   const creditCents = parseMoneyCents(params.prorationCredit ?? '0.00');
   if (subtotalCents < 0n || creditCents < 0n) {
@@ -1976,8 +2005,16 @@ export async function createSubscriptionInvoice(
     `INSERT INTO subscription_invoices (
        company_id, subscription_id, invoice_number, invoice_type, plan_id,
        billing_cycle, currency, subtotal, proration_credit, total_amount,
-       status, due_at, notes, metadata, created_by
-     ) VALUES ($1, $2, $3, $4, $5, $6, 'MWK', $7::NUMERIC(14,2), $8::NUMERIC(14,2), $9::NUMERIC(14,2), 'open', NOW() + INTERVAL '7 days', $10, $11::jsonb, $12)
+       status, due_at, notes, metadata, created_by,
+       seller_snapshot, customer_snapshot, payment_instructions_snapshot,
+       line_description_snapshot, snapshot_version, snapshotted_at
+     ) VALUES (
+       $1, $2, $3, $4, $5,
+       $6, 'MWK', $7::NUMERIC(14,2), $8::NUMERIC(14,2), $9::NUMERIC(14,2),
+       'open', NOW() + INTERVAL '7 days', $10, $11::jsonb, $12,
+       $13::jsonb, $14::jsonb, $15::jsonb,
+       $16, 1, NOW()
+     )
      RETURNING *`,
     [
       params.companyId,
@@ -1992,6 +2029,10 @@ export async function createSubscriptionInvoice(
       params.notes ?? null,
       params.metadata ? JSON.stringify(params.metadata) : JSON.stringify({}),
       params.createdBy ?? null,
+      JSON.stringify(sellerSnapshot),
+      JSON.stringify(customerSnapshot),
+      JSON.stringify(paymentInstructionsSnapshot),
+      lineDescriptionSnapshot,
     ]
   );
   const invoice = res.rows[0];

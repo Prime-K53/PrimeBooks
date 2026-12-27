@@ -239,11 +239,57 @@ export interface PlatformInvoiceRow {
   subscription_status?: string | null;
   subscription_billing_cycle?: string | null;
   pending_payment_count?: number;
+  has_snapshot?: boolean;
+  line_description_snapshot?: string | null;
   eligibility?: {
     allowed: boolean;
     code?: string;
     reason?: string;
   };
+}
+
+export interface BankPaymentInstruction {
+  bankName: string;
+  accountName: string;
+  accountNumber: string;
+  branch?: string | null;
+  swiftCode?: string | null;
+}
+
+export interface MobileMoneyInstruction {
+  provider: string;
+  accountName?: string | null;
+  number: string;
+}
+
+export interface SellerPaymentInstructions {
+  bank: BankPaymentInstruction[];
+  mobileMoney: MobileMoneyInstruction[];
+}
+
+export interface PlatformSellerProfile {
+  legalName: string | null;
+  address: string | null;
+  phone: string | null;
+  email: string | null;
+  website: string | null;
+  tpin: string | null;
+  paymentInstructions: SellerPaymentInstructions;
+  updatedBy: number | null;
+  updatedAt: string | null;
+}
+
+export interface SellerProfileCompleteness {
+  isComplete: boolean;
+  requiredFields: string[];
+  missingFields: string[];
+  missingLabels: string[];
+}
+
+export interface PlatformSellerProfileResponse {
+  profile: PlatformSellerProfile;
+  completeness: SellerProfileCompleteness;
+  legacyInvoicesWithoutSnapshotCount: number;
 }
 
 export interface PlatformPaymentRow {
@@ -520,6 +566,14 @@ export const platformSubscriptionsApi = {
     );
   },
 
+  async downloadInvoicePdf(invoiceId: number, invoiceNumber?: string) {
+    const safeName = String(invoiceNumber || `invoice-${invoiceId}`).replace(/[^A-Za-z0-9._-]/g, '_');
+    const blob = await requestBlob(
+      `/api/platform/invoices/${encodeURIComponent(String(invoiceId))}/pdf`
+    );
+    downloadBlob(blob, `subscription-invoice-${safeName}.pdf`);
+  },
+
   getPaymentDetail(submissionId: number) {
     return requestJson<{ payment: PlatformPaymentRow; auditEvents: SubscriptionAuditEventRow[] }>(
       `/api/platform/payments/${submissionId}`
@@ -646,5 +700,24 @@ export const platformSubscriptionsApi = {
     return requestJson<{ events: SubscriptionAuditEventRow[]; pagination: PaginationMeta }>(
       `/api/platform/audit${buildQuery(params)}`
     );
+  },
+
+  getSellerProfile() {
+    return requestJson<PlatformSellerProfileResponse>('/api/platform/seller-profile');
+  },
+
+  updateSellerProfile(payload: {
+    legalName: string;
+    address: string;
+    phone: string;
+    email: string;
+    website?: string;
+    tpin?: string;
+    paymentInstructions: SellerPaymentInstructions;
+  }) {
+    return requestJson<PlatformSellerProfileResponse>('/api/platform/seller-profile', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
   },
 };

@@ -351,7 +351,59 @@ async function main() {
     await assert0176Indexes(true, '0176 re-UP');
     console.log('  PASS  Migration 0176 UP/idempotent/DOWN/re-UP verified standard invoice idempotency index');
 
-    console.log('ALL REAL POSTGRESQL MIGRATION 0172–0176 ACCEPTANCE CHECKS PASSED.');
+    // 10. 0177: Platform seller profile singleton (strict RLS, zero seeded rows) & nullable invoice snapshot columns
+    const expected0177Cols = [
+      'seller_snapshot',
+      'customer_snapshot',
+      'payment_instructions_snapshot',
+      'line_description_snapshot',
+      'snapshot_version',
+      'snapshotted_at',
+    ];
+    const assert0177State = async (expectPresent: boolean, label: string) => {
+      const tbl = await client.query(
+        `SELECT relrowsecurity, relforcerowsecurity
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relname = 'platform_seller_profiles'`
+      );
+      assert.equal(tbl.rows.length, expectPresent ? 1 : 0, `${label}: platform_seller_profiles existence`);
+      if (expectPresent) {
+        assert.equal(tbl.rows[0].relrowsecurity, true, `${label}: platform_seller_profiles RLS enabled`);
+        assert.equal(tbl.rows[0].relforcerowsecurity, true, `${label}: platform_seller_profiles FORCE RLS enabled`);
+        const seeded = await client.query(`SELECT COUNT(*)::int AS cnt FROM public.platform_seller_profiles`);
+        assert.equal(seeded.rows[0].cnt, 0, `${label}: platform_seller_profiles must NOT seed invented rows`);
+        const priv = await client.query(
+          `SELECT has_table_privilege('pms_app_role', 'public.platform_seller_profiles', 'SELECT') AS sel`
+        );
+        assert.equal(priv.rows[0].sel, false, `${label}: pms_app_role must NOT read platform_seller_profiles`);
+      }
+      const cols = await client.query(
+        `SELECT column_name FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'subscription_invoices'
+            AND column_name = ANY($1::text[])`,
+        [expected0177Cols]
+      );
+      assert.equal(
+        cols.rows.length,
+        expectPresent ? expected0177Cols.length : 0,
+        `${label}: expected ${expectPresent ? expected0177Cols.length : 0} snapshot columns on subscription_invoices`
+      );
+    };
+    const up7 = await migrateUp(exec, { targetVersion: '0177' });
+    assert.deepEqual(up7.applied, ['0177'], 'First apply must apply 0177 only');
+    await assert0177State(true, '0177 UP');
+    const up7Repeat = await migrateUp(exec, { targetVersion: '0177' });
+    assert.equal(up7Repeat.applied.length, 0, '0177 re-run must be idempotent');
+    assert.ok(up7Repeat.skipped.includes('0177'));
+    const down7 = await migrateDown(exec, { steps: 1 });
+    assert.deepEqual(down7.rolledBack, ['0177']);
+    await assert0177State(false, '0177 DOWN');
+    const up7Again = await migrateUp(exec, { targetVersion: '0177' });
+    assert.deepEqual(up7Again.applied, ['0177'], '0177 must re-apply after rollback');
+    await assert0177State(true, '0177 re-UP');
+    console.log('  PASS  Migration 0177 UP/idempotent/DOWN/re-UP verified seller profile RLS/no-seed & snapshot columns');
+
+    console.log('ALL REAL POSTGRESQL MIGRATION 0172–0177 ACCEPTANCE CHECKS PASSED.');
   } finally {
     client.release();
     await pool.end();

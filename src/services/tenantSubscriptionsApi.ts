@@ -1,4 +1,4 @@
-import { buildQuery, requestJson } from './http';
+import { buildQuery, downloadBlob, requestBlob, requestJson } from './http';
 
 export type TenantSubscriptionStatus =
   | 'trial'
@@ -299,6 +299,16 @@ export const tenantSubscriptionsApi = {
     return requestJson<{ invoice: TenantInvoiceRow }>(
       `/api/subscriptions/invoices/${encodeURIComponent(String(invoiceId))}`
     );
+  },
+
+  getInvoicePdfUrl(invoiceId: number) {
+    return `/api/subscriptions/invoices/${encodeURIComponent(String(invoiceId))}/pdf`;
+  },
+
+  async downloadInvoicePdf(invoiceId: number, invoiceNumber?: string) {
+    const safeName = String(invoiceNumber || `invoice-${invoiceId}`).replace(/[^A-Za-z0-9._-]/g, '_');
+    const blob = await requestBlob(this.getInvoicePdfUrl(invoiceId));
+    downloadBlob(blob, `subscription-invoice-${safeName}.pdf`);
   },
 
   createInvoice(

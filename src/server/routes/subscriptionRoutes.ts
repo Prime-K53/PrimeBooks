@@ -63,6 +63,14 @@ import {
   writeSubscriptionAuditEvent,
 } from '../services/subscriptionService.ts';
 import {
+  renderSubscriptionInvoicePdfBuffer,
+  type SubscriptionInvoicePdfRow,
+} from '../services/subscriptionInvoicePdfService.ts';
+import {
+  getPlatformSellerProfileSummary,
+  upsertPlatformSellerProfile,
+} from '../services/platformSellerProfileService.ts';
+import {
   countActiveSeats,
   assertStorageQuota,
   createEntitlementMiddleware,
@@ -479,6 +487,7 @@ export function createSubscriptionRoutes(db: ServerDatabase): Router {
                       i.plan_id, i.billing_cycle, i.currency, i.subtotal, i.proration_credit,
                       i.total_amount, i.status, i.period_start, i.period_end, i.due_at,
                       i.paid_at, i.notes, i.metadata, i.created_at, i.updated_at,
+                      i.line_description_snapshot, (i.snapshot_version IS NOT NULL) AS has_snapshot,
                       sp.slug AS plan_slug, sp.display_name AS plan_display_name
                  FROM subscription_invoices i
                  LEFT JOIN subscription_plans sp ON sp.id = i.plan_id
@@ -563,6 +572,7 @@ export function createSubscriptionRoutes(db: ServerDatabase): Router {
                     i.plan_id, i.billing_cycle, i.currency, i.subtotal, i.proration_credit,
                     i.total_amount, i.status, i.period_start, i.period_end, i.due_at,
                     i.paid_at, i.notes, i.created_at, i.updated_at,
+                    i.line_description_snapshot, (i.snapshot_version IS NOT NULL) AS has_snapshot,
                     sp.slug AS plan_slug, sp.display_name AS plan_display_name
                FROM subscription_invoices i
                LEFT JOIN subscription_plans sp ON sp.id = i.plan_id
@@ -576,6 +586,52 @@ export function createSubscriptionRoutes(db: ServerDatabase): Router {
           return r.rows[0];
         });
         return res.json({ invoice });
+      } catch (err) {
+        return handleErr(res, err);
+      }
+    }
+  );
+
+  router.get(
+    '/subscriptions/invoices/:invoiceId/pdf',
+    requireAuth,
+    rejectCrossCompanyParams,
+    requireBillingAuthority(),
+    async (req: Request, res: Response) => {
+      try {
+        const auth = req.auth!;
+        const invoiceId = parsePositiveIntParam(req.params.invoiceId, 'invoiceId');
+        const row = await db.withCompanyDb(auth.companyId, async tx => {
+          const r = await tx.query<SubscriptionInvoicePdfRow>(
+            `SELECT i.id, i.company_id, i.subscription_id, i.invoice_number, i.invoice_type,
+                    i.plan_id, i.billing_cycle, i.currency, i.subtotal, i.proration_credit,
+                    i.total_amount, i.status, i.period_start, i.period_end, i.due_at,
+                    i.paid_at, i.notes, i.metadata, i.created_at,
+                    i.seller_snapshot, i.customer_snapshot, i.payment_instructions_snapshot,
+                    i.line_description_snapshot, i.snapshot_version, i.snapshotted_at,
+                    sp.slug AS plan_slug, sp.display_name AS plan_display_name,
+                    c.name AS company_name, c.legal_name AS company_legal_name,
+                    c.address AS company_address, c.postal_address AS company_postal_address,
+                    c.city_state_zip AS company_city_state_zip, c.phone AS company_phone,
+                    c.email AS company_email, c.tax_id_ein AS company_tax_id
+               FROM subscription_invoices i
+               JOIN companies c ON c.id = i.company_id
+               LEFT JOIN subscription_plans sp ON sp.id = i.plan_id
+              WHERE i.company_id = $1 AND i.id = $2
+              LIMIT 1`,
+            [auth.companyId, invoiceId]
+          );
+          if (r.rows.length === 0) {
+            throw new AccountingError(404, 'Subscription invoice not found', 'INVOICE_NOT_FOUND');
+          }
+          return r.rows[0];
+        });
+        const { buffer, fileName } = await renderSubscriptionInvoicePdfBuffer(row);
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'no-store');
+        return res.send(buffer);
       } catch (err) {
         return handleErr(res, err);
       }
@@ -1788,6 +1844,7 @@ export function createSubscriptionRoutes(db: ServerDatabase): Router {
                     i.currency, i.subtotal, i.proration_credit, i.total_amount,
                     i.status, i.period_start, i.period_end, i.due_at, i.paid_at,
                     i.notes, i.metadata, i.created_by, i.created_at, i.updated_at,
+                    i.line_description_snapshot, (i.snapshot_version IS NOT NULL) AS has_snapshot,
                     sp.slug AS plan_slug, sp.display_name AS plan_display_name,
                     s.status AS sub_status, s.plan_id AS sub_plan_id, s.billing_cycle AS sub_billing_cycle,
                     s.trial_ends_at AS sub_trial_ends_at, s.current_period_start AS sub_period_start,
@@ -1863,6 +1920,45 @@ export function createSubscriptionRoutes(db: ServerDatabase): Router {
         };
       });
       return res.json(data);
+    } catch (err) {
+      return handleErr(res, err);
+    }
+  });
+
+  router.get('/platform/invoices/:invoiceId/pdf', async (req: Request, res: Response) => {
+    try {
+      const invoiceId = parsePositiveIntParam(req.params.invoiceId, 'invoiceId');
+      const row = await db.withSystemDb(async tx => {
+        const r = await tx.query<SubscriptionInvoicePdfRow>(
+          `SELECT i.id, i.company_id, i.subscription_id, i.invoice_number, i.invoice_type,
+                  i.plan_id, i.billing_cycle, i.currency, i.subtotal, i.proration_credit,
+                  i.total_amount, i.status, i.period_start, i.period_end, i.due_at,
+                  i.paid_at, i.notes, i.metadata, i.created_at,
+                  i.seller_snapshot, i.customer_snapshot, i.payment_instructions_snapshot,
+                  i.line_description_snapshot, i.snapshot_version, i.snapshotted_at,
+                  sp.slug AS plan_slug, sp.display_name AS plan_display_name,
+                  c.name AS company_name, c.legal_name AS company_legal_name,
+                  c.address AS company_address, c.postal_address AS company_postal_address,
+                  c.city_state_zip AS company_city_state_zip, c.phone AS company_phone,
+                  c.email AS company_email, c.tax_id_ein AS company_tax_id
+             FROM subscription_invoices i
+             JOIN companies c ON c.id = i.company_id
+             LEFT JOIN subscription_plans sp ON sp.id = i.plan_id
+            WHERE i.id = $1
+            LIMIT 1`,
+          [invoiceId]
+        );
+        if (r.rows.length === 0) {
+          throw new AccountingError(404, 'Subscription invoice not found', 'INVOICE_NOT_FOUND');
+        }
+        return r.rows[0];
+      });
+      const { buffer, fileName } = await renderSubscriptionInvoicePdfBuffer(row);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(buffer);
     } catch (err) {
       return handleErr(res, err);
     }
@@ -2206,7 +2302,58 @@ export function createSubscriptionRoutes(db: ServerDatabase): Router {
     }
   });
 
-  // E. Platform Super Administrators & Audit Log
+  // E. Platform Seller Profile (invoicing identity & payment instructions)
+  router.get('/platform/seller-profile', async (_req: Request, res: Response) => {
+    try {
+      const summary = await db.withSystemDb(tx => getPlatformSellerProfileSummary(tx));
+      return res.json(summary);
+    } catch (err) {
+      return handleErr(res, err);
+    }
+  });
+
+  router.put('/platform/seller-profile', async (req: Request, res: Response) => {
+    try {
+      const auth = req.auth!;
+      const result = await db.withSystemDb(async tx => {
+        const updated = await upsertPlatformSellerProfile(
+          tx,
+          {
+            legalName: req.body?.legalName,
+            address: req.body?.address,
+            phone: req.body?.phone,
+            email: req.body?.email,
+            website: req.body?.website,
+            tpin: req.body?.tpin,
+            paymentInstructions: req.body?.paymentInstructions,
+          },
+          { userId: auth.userId, username: auth.username }
+        );
+        await writeSubscriptionAuditEvent(tx, {
+          companyId: null,
+          actorUserId: auth.userId,
+          actorUsername: auth.username,
+          actorScope: 'platform_admin',
+          eventType: 'SELLER_PROFILE_UPDATED',
+          entityType: 'platform_seller_profiles',
+          entityId: 1,
+          previousState: updated.previous,
+          newState: {
+            ...updated.profile,
+            isComplete: updated.completeness.isComplete,
+            missingFields: updated.completeness.missingFields,
+          },
+        });
+        const summary = await getPlatformSellerProfileSummary(tx);
+        return summary;
+      });
+      return res.json(result);
+    } catch (err) {
+      return handleErr(res, err);
+    }
+  });
+
+  // F. Platform Super Administrators & Audit Log
   router.get('/platform/admins', async (_req: Request, res: Response) => {
     try {
       const admins = await db.withSystemDb(async tx => {

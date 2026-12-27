@@ -9,6 +9,7 @@ import { createServerDatabase, createCompanyInTx } from '../../src/server/db.ts'
 import { loadServerConfig } from '../../src/server/config.ts';
 import { createApiExpressApp } from '../../src/server/app.ts';
 import { migrateUp, migrateDown } from '../../db/migrator.ts';
+import { seedTestSellerProfile } from '../helpers/testSellerProfile.ts';
 import {
   bootstrapPlatformSuperAdmin,
   calculateUpgradeProration,
@@ -231,8 +232,9 @@ async function main() {
     await test('Manual payment flow enforces Super Admin verification, duplicate-ref rejection, and immutable audit', async () => {
       const sub = await db.withSystemDb(tx => getCompanySubscription(tx, prodCompanyId));
       const silver = await db.withSystemDb(tx => getPlanBySlug(tx, 'silver'));
-      const invoice = await db.withSystemDb(tx =>
-        createSubscriptionInvoice(tx, {
+      const invoice = await db.withSystemDb(async tx => {
+        await seedTestSellerProfile(tx, prodOwnerId);
+        return createSubscriptionInvoice(tx, {
           companyId: prodCompanyId,
           subscriptionId: sub!.id,
           invoiceType: 'new',
@@ -240,8 +242,8 @@ async function main() {
           billingCycle: 'monthly',
           subtotal: '45000.00',
           createdBy: prodOwnerId,
-        })
-      );
+        });
+      });
 
       const pay = await db.withSystemDb(tx =>
         submitManualPayment(tx, {

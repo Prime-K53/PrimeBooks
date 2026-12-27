@@ -16,6 +16,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { chromium, type Browser, type Page } from '@playwright/test';
 import { startTestServer } from '../helpers/testServer.ts';
+import { seedTestSellerProfile } from '../helpers/testSellerProfile.ts';
 import {
   createSubscriptionInvoice,
   getCompanySubscription,
@@ -119,6 +120,7 @@ async function main() {
       const u = await tx.query<{ id: number }>(`SELECT id FROM users WHERE username = 'admin' LIMIT 1`);
       const id = Number(u.rows[0].id);
       await grantPlatformAdmin(tx, { userId: id, username: 'admin' }, id, 'E2E browser test');
+      await seedTestSellerProfile(tx, id);
     });
 
     // Register a fresh tenant via API for fast setup (all billing & admin flows execute via browser UI)

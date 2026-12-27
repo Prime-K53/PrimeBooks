@@ -7,6 +7,7 @@ on:
       - 'db/migrator.ts'
       - 'db/migrations/**'
       - 'src/server/services/entitlements.ts'
+      - 'src/server/services/platformSellerProfileService.ts'
       - 'src/server/services/subscriptionService.ts'
       - 'src/server/routes/subscriptionRoutes.ts'
       - 'src/server/scheduler.ts'
@@ -18,6 +19,7 @@ on:
       - 'db/migrator.ts'
       - 'db/migrations/**'
       - 'src/server/services/entitlements.ts'
+      - 'src/server/services/platformSellerProfileService.ts'
       - 'src/server/services/subscriptionService.ts'
       - 'src/server/routes/subscriptionRoutes.ts'
       - 'src/server/scheduler.ts'
@@ -61,7 +63,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run migration 0172–0176 real PostgreSQL 16 acceptance
+      - name: Run migration 0172–0177 real PostgreSQL 16 acceptance
         env:
           TEST_POSTGRES_URL: postgresql://pms_ci:pms_ci_ephemeral_only@localhost:5432/pms_test_disposable
           TEST_POSTGRES_DISPOSABLE_CONFIRMED: 'true'

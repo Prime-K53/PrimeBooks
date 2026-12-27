@@ -1303,4 +1303,54 @@ describe('Phase 5A lifecycle consistency helpers & rejected invoice resubmission
     expect(within(modal).getByText(/BAD-REF-909/i)).toBeInTheDocument();
     expect(within(modal).getByText(/Reference not found on bank statement/i)).toBeInTheDocument();
   });
+
+  it('downloads invoice PDF from both the invoices table row and detail modal', async () => {
+    const requestedUrls: string[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:mock-pdf');
+    URL.revokeObjectURL = vi.fn();
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      requestedUrls.push(url);
+      if (url.includes('/api/subscriptions/current')) return jsonResponse(makeCurrent());
+      if (url.includes('/api/subscriptions/plans')) return jsonResponse({ currency: 'MWK', currencySymbol: 'K', plans: PLANS });
+      if (url.endsWith('/api/subscriptions/invoices/301/pdf')) {
+        return new Response('%PDF-1.4 mock', {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' },
+        });
+      }
+      if (url.includes('/api/subscriptions/invoices')) return jsonResponse({ invoices: SAMPLE_INVOICES });
+      if (url.includes('/api/subscriptions/payments')) return jsonResponse({ payments: [] });
+      if (url.includes('/api/subscriptions/billing-admins')) return jsonResponse({ billingAdmins: [] });
+      if (url.includes('/api/subscriptions/audit')) return jsonResponse({ events: [] });
+      return jsonResponse({}, 404);
+    });
+
+    try {
+      render(<TenantBillingPage />);
+      fireEvent.click(await screen.findByRole('tab', { name: /Invoices & Payments/i }));
+      const rowBtn = await screen.findByRole('button', { name: 'Download PDF for invoice SUB-2026-0301' });
+      fireEvent.click(rowBtn);
+      await waitFor(() => {
+        expect(requestedUrls.filter((u) => u === '/api/subscriptions/invoices/301/pdf')).toHaveLength(1);
+      });
+
+      const invRow = screen.getByText('SUB-2026-0301').closest('tr')!;
+      fireEvent.click(within(invRow).getByRole('button', { name: 'Details' }));
+      const modal = await screen.findByRole('dialog');
+      fireEvent.click(within(modal).getByRole('button', { name: 'Download PDF' }));
+      await waitFor(() => {
+        expect(requestedUrls.filter((u) => u === '/api/subscriptions/invoices/301/pdf')).toHaveLength(2);
+        expect(clickSpy).toHaveBeenCalledTimes(2);
+      });
+    } finally {
+      clickSpy.mockRestore();
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
 });

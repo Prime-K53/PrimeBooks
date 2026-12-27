@@ -317,10 +317,11 @@ export const DashboardView: React.FC = () => {
   }, [entitlementsLoaded, loadDashboard]);
 
   useEffect(() => {
+    if (!entitlementsLoaded) return;
     const onUpdated = () => loadDashboard();
     window.addEventListener(ACCOUNTING_UPDATED_EVENT, onUpdated);
     return () => window.removeEventListener(ACCOUNTING_UPDATED_EVENT, onUpdated);
-  }, [loadDashboard]);
+  }, [entitlementsLoaded, loadDashboard]);
 
   // Signal the app-level splash gate that the dashboard's initial load has
   // settled (data loaded or handled error shown). Once per mount: later

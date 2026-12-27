@@ -22,6 +22,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createCookieClient, loginAdmin, startTestServer, type CookieClient } from '../helpers/testServer.ts';
+import { seedTestSellerProfile } from '../helpers/testSellerProfile.ts';
 import {
   activateOrRenewSubscription,
   createSubscriptionInvoice,
@@ -72,6 +73,7 @@ async function main() {
       const u = await tx.query<{ id: number }>(`SELECT id FROM users WHERE username = 'admin' LIMIT 1`);
       const id = Number(u.rows[0].id);
       await grantPlatformAdmin(tx, { userId: id, username: 'admin' }, id, 'Phase 1 hardening test');
+      await seedTestSellerProfile(tx, id);
       return id;
     });
 

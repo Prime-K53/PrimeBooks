@@ -48,6 +48,7 @@ import crypto from 'node:crypto';
 import pg from 'pg';
 import { migrateUp } from '../../db/migrator.ts';
 import type { PgPoolClient } from '../../src/server/dbPostgres.ts';
+import { seedTestSellerProfile } from '../helpers/testSellerProfile.ts';
 import {
   addCalendarMonths,
   createStandardSubscriptionInvoice,
@@ -399,6 +400,7 @@ async function main() {
         );
         const fileId = Number(fileRes.rows[0].id);
         const invoices: number[] = [];
+        await seedTestSellerProfile(tx as any, uid);
         for (let i = 0; i < invoiceCount; i++) {
           const inv = await createSubscriptionInvoice(tx as any, {
             companyId: cid,

@@ -119,6 +119,8 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
   const [ineligibleOpenCount, setIneligibleOpenCount] = useState(0);
   const [invoicesLoading, setInvoicesLoading] = useState(false);
   const [invoicesError, setInvoicesError] = useState<string | null>(null);
+  const [downloadingInvoicePdfId, setDownloadingInvoicePdfId] = useState<number | null>(null);
+  const [invoicePdfError, setInvoicePdfError] = useState<string | null>(null);
 
   // Payment detail & verification modal
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -268,6 +270,18 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
       setEvidenceError(extractApiErrorInfo(err).message);
     } finally {
       setDownloadingEvidence(false);
+    }
+  };
+
+  const handleDownloadInvoicePdf = async (inv: PlatformInvoiceRow) => {
+    setDownloadingInvoicePdfId(inv.id);
+    setInvoicePdfError(null);
+    try {
+      await platformSubscriptionsApi.downloadInvoicePdf(inv.id, inv.invoice_number);
+    } catch (err) {
+      setInvoicePdfError(extractApiErrorInfo(err).message);
+    } finally {
+      setDownloadingInvoicePdfId(null);
     }
   };
 
@@ -788,6 +802,12 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
             )}
           </div>
 
+          {invoicePdfError && (
+            <div className="border-b border-slate-100 p-3 dark:border-white/[0.06]">
+              <InlineAlert tone="error">{invoicePdfError}</InlineAlert>
+            </div>
+          )}
+
           {invoicesLoading && invoiceRows.length === 0 ? (
             <LoadingState label="Loading subscription invoices…" rows={4} immediate />
           ) : invoicesError && invoiceRows.length === 0 ? (
@@ -877,23 +897,34 @@ export const PlatformPaymentsSection: React.FC<PlatformPaymentsSectionProps> = (
                             {formatMoneyString(inv.total_amount, inv.currency)}
                           </td>
                           <td className="text-right">
-                            {(inv.status === 'open' || inv.status === 'rejected') ? (
+                            <div className="flex flex-wrap items-center justify-end gap-1.5">
                               <Button
-                                variant="danger"
+                                variant="ghost"
                                 size="sm"
-                                disabled={!canVoid}
-                                title={
-                                  pendingCount > 0
-                                    ? 'Reject or resolve pending payment submissions before voiding'
-                                    : 'Void this invoice with an audit reason'
-                                }
-                                onClick={() => openVoidModal(inv)}
+                                icon={<Download className="h-3.5 w-3.5" />}
+                                loading={downloadingInvoicePdfId === inv.id}
+                                disabled={downloadingInvoicePdfId === inv.id}
+                                onClick={() => void handleDownloadInvoicePdf(inv)}
+                                aria-label={`Download PDF for invoice ${inv.invoice_number}`}
                               >
-                                Void invoice
+                                PDF
                               </Button>
-                            ) : (
-                              <span className="text-2xs text-slate-400">—</span>
-                            )}
+                              {(inv.status === 'open' || inv.status === 'rejected') && (
+                                <Button
+                                  variant="danger"
+                                  size="sm"
+                                  disabled={!canVoid}
+                                  title={
+                                    pendingCount > 0
+                                      ? 'Reject or resolve pending payment submissions before voiding'
+                                      : 'Void this invoice with an audit reason'
+                                  }
+                                  onClick={() => openVoidModal(inv)}
+                                >
+                                  Void invoice
+                                </Button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );

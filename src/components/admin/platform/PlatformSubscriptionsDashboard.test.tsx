@@ -931,32 +931,26 @@ describe('PlatformPaymentsSection', () => {
       const url = String(input);
       if (url.startsWith('/api/platform/subscriptions/overview')) {
         return jsonResponse({
-          generatedAt: '2026-12-26T00:00:00.000Z',
-          expiringWithinDays: 14,
-          counts: {
-            totalCompanies: 1,
-            testDemoCompanies: 0,
-            productionCompanies: 1,
-            missingSubscription: 0,
-            trial: 1,
-            active: 0,
-            grace: 0,
-            readOnly: 0,
-            pendingPayment: 0,
-            suspended: 0,
-            cancelled: 0,
-            scheduledCancellations: 0,
-            adminOverridesActive: 0,
-            expiringSoon: 0,
+          ...SAMPLE_OVERVIEW,
+          launchReadiness: {
+            unpricedActivePlansCount: 1,
+            unpricedPlanSlugs: ['test_basic'],
+            ineligibleOpenInvoicesCount: 0,
           },
-          planDistribution: [],
-          invoices: { openCount: 0, openTotalAmount: '0.00', paidTotalAmount: '0.00' },
-          payments: { pendingVerificationCount: 0, pendingTotalAmount: '0.00', approvedCount: 0, rejectedCount: 0 },
-          launchReadiness: { unpricedActivePlansCount: 1, unpricedPlanSlugs: ['test_basic'], ineligibleOpenInvoicesCount: 0 },
         });
       }
       if (url === '/api/platform/plans' && (!init?.method || init.method === 'GET')) {
-        return jsonResponse({ plans: SAMPLE_PLANS, versioningMode: 'live_reference' });
+        return jsonResponse({
+          plans: [
+            {
+              ...SAMPLE_PLANS[0],
+              monthlyPrice: '0.00',
+              annualPrice: '0.00',
+              activeSubscriberCount: 0,
+            },
+          ],
+          versioningMode: 'live_reference',
+        });
       }
       if (url === '/api/platform/entitlements') {
         return jsonResponse({ entitlements: [] });
@@ -985,5 +979,447 @@ describe('PlatformPaymentsSection', () => {
     await waitFor(() => {
       expect(screen.getAllByText(new RegExp(`Plan '${SAMPLE_PLANS[0].displayName}' updated`, 'i'))).toHaveLength(1);
     });
+  });
+
+  it('reuses Idempotency-Key when retrying a failed invoice void and generates a new key for a new void action', async () => {
+    const voidKeys: Array<string | null> = [];
+    let attempt = 0;
+    const sampleInvoice = {
+      id: 902,
+      company_id: 42,
+      company_name: 'Alpha Print Ltd',
+      subscription_id: 101,
+      invoice_number: 'SUB-RETRY-902',
+      invoice_type: 'upgrade_proration',
+      plan_id: 10,
+      billing_cycle: 'monthly',
+      currency: 'MWK',
+      subtotal: '50000.00',
+      proration_credit: '0.00',
+      total_amount: '50000.00',
+      status: 'open',
+      period_start: null,
+      period_end: null,
+      due_at: null,
+      paid_at: null,
+      notes: null,
+      created_by: 7,
+      created_at: '2026-12-20T00:00:00.000Z',
+      updated_at: '2026-12-20T00:00:00.000Z',
+      plan_slug: 'test_basic',
+      plan_display_name: 'Test Basic',
+      subscription_status: 'active',
+      pending_payment_count: 0,
+      eligibility: {
+        allowed: false,
+        code: 'UPGRADE_PLAN_NOT_HIGHER',
+        reason: 'This upgrade invoice would not move the subscription to a higher plan.',
+      },
+    };
+    const onPaymentDecided = vi.fn();
+
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/platform/invoices/902/void' && init?.method === 'POST') {
+        attempt += 1;
+        voidKeys.push(new Headers(init?.headers).get('Idempotency-Key'));
+        if (attempt === 1) {
+          return jsonResponse({ error: 'Temporary server error', code: 'TRANSIENT' }, 500);
+        }
+        return jsonResponse({
+          invoice: { id: 902, company_id: 42, invoice_number: 'SUB-RETRY-902', status: 'void' },
+          idempotentReplay: false,
+        });
+      }
+      if (url.startsWith('/api/platform/invoices')) {
+        return jsonResponse({
+          invoices: [sampleInvoice],
+          pagination: { page: 1, limit: 25, offset: 0, total: 1 },
+          ineligibleOpenCount: 1,
+        });
+      }
+      if (url.startsWith('/api/platform/payments')) {
+        return jsonResponse({
+          payments: [],
+          pagination: { page: 1, limit: 25, offset: 0, total: 0 },
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(
+      <PlatformPaymentsSection
+        refreshTick={0}
+        initialSubTab="invoices"
+        initialInvoiceEligibility="ineligible"
+        onPaymentDecided={onPaymentDecided}
+      />
+    );
+
+    expect(await screen.findByText(/SUB-RETRY-902/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Void invoice' }));
+    const dialog1 = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog1).getByLabelText(/I confirm I want to void this invoice/i));
+    fireEvent.click(within(dialog1).getByRole('button', { name: 'Confirm void' }));
+
+    // First attempt fails and keeps modal open with error
+    expect(await within(dialog1).findByText(/Temporary server error/i)).toBeInTheDocument();
+
+    // Retry reuses the exact same Idempotency-Key
+    fireEvent.click(within(dialog1).getByRole('button', { name: 'Confirm void' }));
+    await waitFor(() => {
+      expect(onPaymentDecided).toHaveBeenCalledTimes(1);
+    });
+    expect(voidKeys).toHaveLength(2);
+    expect(voidKeys[0]).toMatch(/^void-902-/);
+    expect(voidKeys[1]).toBe(voidKeys[0]);
+
+    // Opening a new void action generates a distinct Idempotency-Key
+    fireEvent.click(screen.getByRole('button', { name: 'Void invoice' }));
+    const dialog2 = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog2).getByLabelText(/I confirm I want to void this invoice/i));
+    fireEvent.click(within(dialog2).getByRole('button', { name: 'Confirm void' }));
+    await waitFor(() => {
+      expect(onPaymentDecided).toHaveBeenCalledTimes(2);
+    });
+    expect(voidKeys).toHaveLength(3);
+    expect(voidKeys[2]).toMatch(/^void-902-/);
+    expect(voidKeys[2]).not.toBe(voidKeys[0]);
+  });
+
+  it('shows exactly one success banner in PlatformSubscriptionsDashboard after payment approval and after invoice void', async () => {
+    const validPayment = {
+      ...SAMPLE_PENDING_PAYMENT,
+      id: 702,
+      amount_paid: '100.00',
+      invoice_total: '100.00',
+      subscription_status: 'active',
+    };
+    const staleInvoice = {
+      id: 903,
+      company_id: 42,
+      company_name: 'Alpha Print Ltd',
+      subscription_id: 101,
+      invoice_number: 'SUB-STALE-903',
+      invoice_type: 'upgrade_proration',
+      plan_id: 10,
+      billing_cycle: 'monthly',
+      currency: 'MWK',
+      subtotal: '50000.00',
+      proration_credit: '0.00',
+      total_amount: '50000.00',
+      status: 'open',
+      period_start: null,
+      period_end: null,
+      due_at: null,
+      paid_at: null,
+      notes: null,
+      created_by: 7,
+      created_at: '2026-12-20T00:00:00.000Z',
+      updated_at: '2026-12-20T00:00:00.000Z',
+      plan_slug: 'test_basic',
+      plan_display_name: 'Test Basic',
+      subscription_status: 'active',
+      pending_payment_count: 0,
+      eligibility: {
+        allowed: false,
+        code: 'UPGRADE_PLAN_NOT_HIGHER',
+        reason: 'This upgrade invoice would not move the subscription to a higher plan.',
+      },
+    };
+
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.startsWith('/api/platform/subscriptions/overview')) {
+        return jsonResponse(SAMPLE_OVERVIEW);
+      }
+      if (url === '/api/platform/plans') {
+        return jsonResponse({ plans: SAMPLE_PLANS, versioningMode: 'live_reference' });
+      }
+      if (url === '/api/platform/payments/702/verify' && init?.method === 'POST') {
+        return jsonResponse({ payment: { ...validPayment, status: 'approved' }, idempotentReplay: false });
+      }
+      if (url === '/api/platform/payments/702') {
+        return jsonResponse({ payment: validPayment, auditEvents: [] });
+      }
+      if (url === '/api/platform/invoices/903/void' && init?.method === 'POST') {
+        return jsonResponse({
+          invoice: { id: 903, company_id: 42, invoice_number: 'SUB-STALE-903', status: 'void' },
+          idempotentReplay: false,
+        });
+      }
+      if (url.startsWith('/api/platform/invoices')) {
+        return jsonResponse({
+          invoices: [staleInvoice],
+          pagination: { page: 1, limit: 25, offset: 0, total: 1 },
+          ineligibleOpenCount: 1,
+        });
+      }
+      if (url.startsWith('/api/platform/payments')) {
+        return jsonResponse({
+          payments: [validPayment],
+          pagination: { page: 1, limit: 25, offset: 0, total: 1 },
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<PlatformSubscriptionsDashboard />);
+    expect(await screen.findByText('Platform Subscription Administration')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Payments/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Review' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Approve & verify payment/i }));
+    const approveDialog = screen.getAllByRole('dialog').at(-1)!;
+    fireEvent.click(within(approveDialog).getByLabelText(/I confirm I have independently verified/i));
+    fireEvent.click(within(approveDialog).getByRole('button', { name: 'Confirm approval' }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText(/Payment #702 approved and invoice/i)).toHaveLength(1);
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /Invoices/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Void invoice' }));
+    const voidDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(voidDialog).getByLabelText(/I confirm I want to void this invoice/i));
+    fireEvent.click(within(voidDialog).getByRole('button', { name: 'Confirm void' }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText(/Invoice SUB-STALE-903 voided/i)).toHaveLength(1);
+    });
+  });
+
+  it('shows Download PDF buttons for open, paid, and void invoices and fetches /api/platform/invoices/:id/pdf', async () => {
+    const requestedPdfUrls: string[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:platform-pdf');
+    URL.revokeObjectURL = vi.fn();
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const baseInv = {
+      company_id: 42,
+      company_name: 'Alpha Print Ltd',
+      subscription_id: 101,
+      invoice_type: 'renewal',
+      plan_id: 10,
+      billing_cycle: 'monthly',
+      currency: 'MWK',
+      subtotal: '45000.00',
+      proration_credit: '0.00',
+      total_amount: '45000.00',
+      period_start: null,
+      period_end: null,
+      due_at: null,
+      paid_at: null,
+      notes: null,
+      created_by: 7,
+      created_at: '2026-12-20T00:00:00.000Z',
+      updated_at: '2026-12-20T00:00:00.000Z',
+      plan_slug: 'test_basic',
+      plan_display_name: 'Test Basic',
+      subscription_status: 'active',
+      pending_payment_count: 0,
+      eligibility: { allowed: true },
+    };
+    const invoices = [
+      { ...baseInv, id: 801, invoice_number: 'SUB-OPEN-801', status: 'open' },
+      { ...baseInv, id: 802, invoice_number: 'SUB-PAID-802', status: 'paid' },
+      { ...baseInv, id: 803, invoice_number: 'SUB-VOID-803', status: 'void' },
+    ];
+
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.match(/\/api\/platform\/invoices\/80[123]\/pdf$/)) {
+        requestedPdfUrls.push(url);
+        return new Response('%PDF-1.4 platform', {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' },
+        });
+      }
+      if (url.startsWith('/api/platform/invoices')) {
+        return jsonResponse({
+          invoices,
+          pagination: { page: 1, limit: 25, offset: 0, total: 3 },
+          ineligibleOpenCount: 0,
+        });
+      }
+      if (url.startsWith('/api/platform/payments')) {
+        return jsonResponse({
+          payments: [],
+          pagination: { page: 1, limit: 25, offset: 0, total: 0 },
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    try {
+      render(
+        <PlatformPaymentsSection
+          refreshTick={0}
+          initialSubTab="invoices"
+          onPaymentDecided={vi.fn()}
+        />
+      );
+      const openBtn = await screen.findByRole('button', { name: 'Download PDF for invoice SUB-OPEN-801' });
+      const paidBtn = screen.getByRole('button', { name: 'Download PDF for invoice SUB-PAID-802' });
+      const voidBtn = screen.getByRole('button', { name: 'Download PDF for invoice SUB-VOID-803' });
+
+      fireEvent.click(openBtn);
+      fireEvent.click(paidBtn);
+      fireEvent.click(voidBtn);
+
+      await waitFor(() => {
+        expect(requestedPdfUrls).toEqual([
+          '/api/platform/invoices/801/pdf',
+          '/api/platform/invoices/802/pdf',
+          '/api/platform/invoices/803/pdf',
+        ]);
+      });
+      await waitFor(() => {
+        const alerts = screen.queryAllByRole('alert').map((el) => el.textContent);
+        expect(alerts).toEqual([]);
+        expect(URL.createObjectURL).toHaveBeenCalledTimes(3);
+        expect(clickSpy).toHaveBeenCalledTimes(3);
+      });
+    } finally {
+      clickSpy.mockRestore();
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
+  it('shows incomplete seller profile warning across dashboard, displays legacy count, and saves bank + mobile money via PUT', async () => {
+    let savedBody: any = null;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.startsWith('/api/platform/subscriptions/overview')) {
+        return jsonResponse(SAMPLE_OVERVIEW);
+      }
+      if (url.startsWith('/api/platform/plans')) {
+        return jsonResponse({ plans: SAMPLE_PLANS, versioningMode: 'live_reference' });
+      }
+      if (url === '/api/platform/seller-profile' && method === 'GET') {
+        return jsonResponse({
+          profile: {
+            legalName: null,
+            address: null,
+            phone: null,
+            email: null,
+            website: null,
+            tpin: null,
+            paymentInstructions: { bank: [], mobileMoney: [] },
+            updatedBy: null,
+            updatedAt: null,
+          },
+          completeness: {
+            isComplete: false,
+            requiredFields: ['legalName', 'address', 'phone', 'email', 'paymentInstructions'],
+            missingFields: ['legalName', 'address', 'phone', 'email', 'paymentInstructions'],
+            missingLabels: [
+              'Legal name',
+              'Address',
+              'Phone',
+              'Email',
+              'Payment instructions (at least one bank or mobile money entry)',
+            ],
+          },
+          legacyInvoicesWithoutSnapshotCount: 4,
+        });
+      }
+      if (url === '/api/platform/seller-profile' && method === 'PUT') {
+        savedBody = JSON.parse(String(init?.body || '{}'));
+        return jsonResponse({
+          profile: {
+            ...savedBody,
+            website: savedBody.website || null,
+            tpin: savedBody.tpin || null,
+            updatedBy: 1,
+            updatedAt: '2026-12-27T10:00:00.000Z',
+          },
+          completeness: {
+            isComplete: true,
+            requiredFields: ['legalName', 'address', 'phone', 'email', 'paymentInstructions'],
+            missingFields: [],
+            missingLabels: [],
+          },
+          legacyInvoicesWithoutSnapshotCount: 4,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    render(<PlatformSubscriptionsDashboard />);
+
+    // Top-level warning banner appears on Overview tab
+    expect(await screen.findByText(/New subscription invoices are blocked/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Configure seller profile' }));
+
+    // Seller profile tab renders legacy invoice notice and empty form fields
+    expect(await screen.findByText(/4 existing subscription invoices have no stored snapshot/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText('Enter registered legal name'), {
+      target: { value: 'Prime Platform Ltd' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Enter billing contact email'), {
+      target: { value: 'billing@primeplatform.test' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Enter billing phone number'), {
+      target: { value: '+265 1 555 000' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Enter physical and/or postal business address'), {
+      target: { value: 'Plot 5, City Centre, Lilongwe' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add bank account' }));
+    fireEvent.change(screen.getByPlaceholderText('Bank name'), {
+      target: { value: 'National Bank' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Account holder name'), {
+      target: { value: 'Prime Platform Ltd' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Account number'), {
+      target: { value: '1234567890' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add mobile money' }));
+    fireEvent.change(screen.getByPlaceholderText('e.g. Airtel Money'), {
+      target: { value: 'TNM Mpamba' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('Mobile money number'), {
+      target: { value: '0888123456' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save seller profile' }));
+
+    await waitFor(() => {
+      expect(savedBody).toMatchObject({
+        legalName: 'Prime Platform Ltd',
+        email: 'billing@primeplatform.test',
+        phone: '+265 1 555 000',
+        address: 'Plot 5, City Centre, Lilongwe',
+        paymentInstructions: {
+          bank: [
+            {
+              bankName: 'National Bank',
+              accountName: 'Prime Platform Ltd',
+              accountNumber: '1234567890',
+              branch: '',
+              swiftCode: '',
+            },
+          ],
+          mobileMoney: [
+            {
+              provider: 'TNM Mpamba',
+              accountName: '',
+              number: '0888123456',
+            },
+          ],
+        },
+      });
+    });
+
+    const banners = await screen.findAllByText(/Seller profile saved\. New subscription invoices will freeze these details\./i);
+    expect(banners).toHaveLength(1);
+    expect(screen.queryByText(/New subscription invoices are blocked/i)).not.toBeInTheDocument();
   });
 });

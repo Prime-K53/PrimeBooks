@@ -36,7 +36,7 @@ vi.mock('../services/accountingApi', () => ({
   ACCOUNTING_UPDATED_EVENT: 'prime:accounting-updated',
   accountingApi: {
     listAccounts: vi.fn().mockResolvedValue([]),
-    listInventory: vi.fn().mockResolvedValue([]),
+    listJournals: vi.fn().mockResolvedValue([]),
   },
 }));
 
@@ -44,9 +44,9 @@ vi.mock('../services/commercialApi', () => ({
   commercialApi: {
     listCustomers: vi.fn().mockResolvedValue([]),
     listVendors: vi.fn().mockResolvedValue([]),
+    listInventory: vi.fn().mockResolvedValue([]),
     listInvoices: vi.fn().mockResolvedValue([]),
     listBills: vi.fn().mockResolvedValue([]),
-    listJournals: vi.fn().mockResolvedValue([]),
     listBankTransactions: vi.fn().mockResolvedValue([]),
     listReconciliations: vi.fn().mockResolvedValue([]),
   },
@@ -54,7 +54,17 @@ vi.mock('../services/commercialApi', () => ({
 
 vi.mock('../services/settingsApi', () => ({
   settingsApi: {
-    getAll: vi.fn().mockResolvedValue({}),
+    getAll: vi.fn().mockResolvedValue({
+      settings: {
+        organization: {},
+        financialYears: {},
+        currencies: {},
+        chartOfAccounts: {},
+        discountsTax: {},
+        production: {},
+        appearance: {},
+      },
+    }),
   },
 }));
 

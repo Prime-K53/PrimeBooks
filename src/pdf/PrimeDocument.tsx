@@ -298,6 +298,9 @@ const getStatusTone = (
   }
 
   if (
+    normalized === "open" ||
+    normalized === "pending" ||
+    normalized === "pending_verification" ||
     normalized === "partial" ||
     normalized === "partially paid" ||
     normalized === "partially_paid" ||
@@ -688,13 +691,22 @@ const isCancelledStatus = (status?: string | boolean, data?: any): boolean => {
   );
 };
 
+const watermarkLabelForStatus = (status?: string | boolean): string => {
+  const str = String(status || "")
+    .trim()
+    .toLowerCase();
+  if (str === "void" || str === "voided") return "VOID";
+  return "CANCELLED";
+};
+
 const CancelledWatermark = ({
   colorMode = "brand",
-}: { colorMode?: PrimeColorMode } = {}) => {
+  label = "CANCELLED",
+}: { colorMode?: PrimeColorMode; label?: string } = {}) => {
   const s = colorMode === "mono" ? docStylesMono : docStyles;
   return (
     <View style={s.watermarkContainer} fixed>
-      <Text style={s.watermarkText}>CANCELLED</Text>
+      <Text style={s.watermarkText}>{label}</Text>
     </View>
   );
 };
@@ -900,7 +912,12 @@ const CleanInvoiceTemplate = ({
   else if (type === "CREDIT_MEMO") docTitle = "CREDIT MEMO";
   else if (type === "SALES_RECEIPT") docTitle = "SALES RECEIPT";
   else if (type === "EXAMINATION_INVOICE") docTitle = "EXAMINATION INVOICE";
-  else if (type === "SUBSCRIPTION") docTitle = "RECURRING INVOICE";
+  else if (type === "SUBSCRIPTION") {
+    docTitle =
+      dataAny.isSubscriptionInvoice === true
+        ? "SUBSCRIPTION INVOICE"
+        : "RECURRING INVOICE";
+  }
 
   const pod = dataAny.proofOfDelivery as Record<string, unknown> | undefined;
 
@@ -974,9 +991,9 @@ const CleanInvoiceTemplate = ({
       : Math.max(0, subtotal - discount + otherCharges + tax);
   const showPaymentSummary =
     type !== "QUOTATION" && type !== "PO";
-  const discountLabel = formatDiscountLabel(
-    dataAny.discountType,
-    dataAny.discountValue,
+  const discountLabel = pickFirstText(
+    dataAny.discountLabel,
+    formatDiscountLabel(dataAny.discountType, dataAny.discountValue),
   );
   const discountAmountText =
     discount > 0 ? `-${currency} ${formatMoneyAmount(discount)}` : "";
@@ -1140,7 +1157,12 @@ const CleanInvoiceTemplate = ({
         }}
       >
         {channel === "portal" && <PortalCopyWatermark colorMode={mode} />}
-        {isCancelled && <CancelledWatermark colorMode={mode} />}
+        {isCancelled && (
+          <CancelledWatermark
+            colorMode={mode}
+            label={watermarkLabelForStatus(readStatus(dataAny.status))}
+          />
+        )}
         {paginatedClean && (
           <PaginationFurniture
             colorMode={mode}
@@ -1230,14 +1252,25 @@ const CleanInvoiceTemplate = ({
                 Tax ID / TPIN: {companyTaxId}
               </Text>
             )}
+            {dataAny.isSubscriptionInvoice === true && !!config?.website && (
+              <Text
+                style={{
+                  fontSize: 8.5 * fontScale,
+                  color: monoText(mode, "#64748b"),
+                  marginTop: 2,
+                }}
+              >
+                {String(config.website)}
+              </Text>
+            )}
           </View>
           <View style={{ flex: 1, alignItems: "flex-end", textAlign: "right" }}>
             <Text
               style={{
-                fontSize: 26 * fontScale,
+                fontSize: (dataAny.isSubscriptionInvoice === true ? 19 : 26) * fontScale,
                 fontWeight: "300",
                 color: monoText(mode, "#1e293b"),
-                letterSpacing: 1.5,
+                letterSpacing: dataAny.isSubscriptionInvoice === true ? 1 : 1.5,
               }}
             >
               {docTitle}
@@ -1545,7 +1578,8 @@ const CleanInvoiceTemplate = ({
                   {resolvedRecipientPhone}
                 </Text>
               )}
-              {isVendorDoc && !!resolvedRecipientEmail && (
+              {(isVendorDoc || dataAny.isSubscriptionInvoice === true) &&
+                !!resolvedRecipientEmail && (
                 <Text
                   style={{
                     fontSize: 9.5 * fontScale,
@@ -1556,7 +1590,8 @@ const CleanInvoiceTemplate = ({
                   {resolvedRecipientEmail}
                 </Text>
               )}
-              {isVendorDoc && !!recipientIdentity.taxId && (
+              {(isVendorDoc || dataAny.isSubscriptionInvoice === true) &&
+                !!recipientIdentity.taxId && (
                 <Text
                   style={{
                     fontSize: 9 * fontScale,
@@ -1617,6 +1652,64 @@ const CleanInvoiceTemplate = ({
                   </Text>
                 </View>
               )}
+              {(Boolean(dataAny.billingPeriodStart) ||
+                Boolean(dataAny.billingPeriodEnd) ||
+                dataAny.isSubscriptionInvoice === true) && (
+                <View style={{ marginBottom: 12 }}>
+                  <Text
+                    style={{
+                      fontSize: 8 * fontScale,
+                      fontWeight: "bold",
+                      color: monoText(mode, "#94a3b8"),
+                      textTransform: "uppercase",
+                      marginBottom: 3,
+                      letterSpacing: 1,
+                    }}
+                  >
+                    Billing Period
+                  </Text>
+                  <Text
+                    style={{
+                      fontSize: 10 * fontScale,
+                      color: monoText(mode, "#1e293b"),
+                      fontWeight: "bold",
+                    }}
+                  >
+                    {dataAny.billingPeriodStart && dataAny.billingPeriodEnd
+                      ? `${String(dataAny.billingPeriodStart)} to ${String(dataAny.billingPeriodEnd)}`
+                      : dataAny.billingPeriodStart
+                        ? `From ${String(dataAny.billingPeriodStart)}`
+                        : dataAny.billingPeriodEnd
+                          ? `Until ${String(dataAny.billingPeriodEnd)}`
+                          : "Not yet assigned"}
+                  </Text>
+                </View>
+              )}
+              {!!dataAny.paidDate && (
+                <View style={{ marginBottom: 12 }}>
+                  <Text
+                    style={{
+                      fontSize: 8 * fontScale,
+                      fontWeight: "bold",
+                      color: monoText(mode, "#94a3b8"),
+                      textTransform: "uppercase",
+                      marginBottom: 3,
+                      letterSpacing: 1,
+                    }}
+                  >
+                    Paid Date
+                  </Text>
+                  <Text
+                    style={{
+                      fontSize: 10 * fontScale,
+                      color: monoText(mode, "#1e293b"),
+                      fontWeight: "bold",
+                    }}
+                  >
+                    {String(dataAny.paidDate)}
+                  </Text>
+                </View>
+              )}
             </View>
             <View
               style={{ flex: 1, alignItems: "center", justifyContent: "center" }}
@@ -1650,7 +1743,7 @@ const CleanInvoiceTemplate = ({
                       letterSpacing: 1,
                     }}
                   >
-                    {String(dataAny.status).toUpperCase()}
+                    {String(dataAny.status).replace(/_/g, " ").toUpperCase()}
                   </Text>
                 </View>
               )}
@@ -2180,41 +2273,163 @@ const CleanInvoiceTemplate = ({
               )}
 
               {type === "SUBSCRIPTION" && (
-                <View
-                  style={{
-                    flexDirection: "row",
-                    paddingVertical: 8,
-                    backgroundColor: monoFill(mode, accentColor + "15"),
-                    marginTop: 8,
-                    borderRadius: 4,
-                    paddingHorizontal: 8,
-                  }}
-                >
-                  <Text
+                dataAny.isSubscriptionInvoice === true ? (
+                  <>
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        justifyContent: "space-between",
+                        paddingVertical: 6,
+                        borderTopWidth: 1,
+                        borderColor: monoLine(mode, "#e2e8f0"),
+                        marginTop: 4,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          flex: 1,
+                          flexShrink: 0,
+                          fontSize: 11 * fontScale,
+                          fontWeight: "bold",
+                          color: monoText(mode, "#1e293b"),
+                        }}
+                      >
+                        Total Amount
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: 11 * fontScale,
+                          fontWeight: "bold",
+                          color: monoText(mode, "#1e293b"),
+                          textAlign: "right",
+                        }}
+                      >
+                        {currency} {formatMoneyAmount(totalAmount)}
+                      </Text>
+                    </View>
+                    {isCancelled ? (
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          justifyContent: "center",
+                          paddingVertical: 8,
+                          backgroundColor: monoFill(mode, "#fee2e2"),
+                          borderWidth: 1,
+                          borderColor: monoLine(mode, "#dc2626"),
+                          marginTop: 8,
+                          borderRadius: 4,
+                          paddingHorizontal: 8,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 10 * fontScale,
+                            fontWeight: "bold",
+                            color: monoText(mode, "#b91c1c"),
+                            textTransform: "uppercase",
+                            letterSpacing: 0.8,
+                          }}
+                        >
+                          {watermarkLabelForStatus(readStatus(dataAny.status))} — DO NOT PAY
+                        </Text>
+                      </View>
+                    ) : (
+                      <>
+                        {String(dataAny.status || "").trim().toLowerCase() === "paid" && (
+                          <View style={{ flexDirection: "row", paddingVertical: 4, marginTop: 4 }}>
+                            <Text
+                              style={{
+                                flex: 1,
+                                fontSize: 10 * fontScale,
+                                color: monoText(mode, "#475569"),
+                              }}
+                            >
+                              Amount Paid
+                            </Text>
+                            <Text
+                              style={{
+                                flex: 1,
+                                fontSize: 10 * fontScale,
+                                color: monoText(mode, "#1e293b"),
+                                fontWeight: "bold",
+                                textAlign: "right",
+                              }}
+                            >
+                              {currency} {formatMoneyAmount(amountPaid)}
+                            </Text>
+                          </View>
+                        )}
+                        <View
+                          style={{
+                            flexDirection: "row",
+                            paddingVertical: 8,
+                            backgroundColor: monoFill(mode, accentColor + "15"),
+                            marginTop: 8,
+                            borderRadius: 4,
+                            paddingHorizontal: 8,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              flex: 1,
+                              fontSize: 11 * fontScale,
+                              fontWeight: "bold",
+                              color: monoText(mode, accentColor),
+                            }}
+                          >
+                            Balance Due
+                          </Text>
+                          <Text
+                            style={{
+                              fontSize: 11 * fontScale,
+                              fontWeight: "bold",
+                              color: monoText(mode, accentColor),
+                              textAlign: "right",
+                            }}
+                          >
+                            {currency} {formatMoneyAmount(Math.max(0, totalAmount - amountPaid))}
+                          </Text>
+                        </View>
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <View
                     style={{
-                      flex: 1,
-                      fontSize: 11 * fontScale,
-                      fontWeight: "bold",
-                      color: monoText(mode, accentColor),
+                      flexDirection: "row",
+                      paddingVertical: 8,
+                      backgroundColor: monoFill(mode, accentColor + "15"),
+                      marginTop: 8,
+                      borderRadius: 4,
+                      paddingHorizontal: 8,
                     }}
                   >
-                    Recurring Total
-                  </Text>
-                  <Text
-                    style={{
-                      flex: 1,
-                      fontSize: 11 * fontScale,
-                      fontWeight: "bold",
-                      color: monoText(mode, accentColor),
-                      textAlign: "right",
-                    }}
-                  >
-                    {currency}{" "}
-                    {totalAmount.toLocaleString("en-US", {
-                      minimumFractionDigits: 2,
-                    })}
-                  </Text>
-                </View>
+                    <Text
+                      style={{
+                        flex: 1,
+                        fontSize: 11 * fontScale,
+                        fontWeight: "bold",
+                        color: monoText(mode, accentColor),
+                      }}
+                    >
+                      Recurring Total
+                    </Text>
+                    <Text
+                      style={{
+                        flex: 1,
+                        fontSize: 11 * fontScale,
+                        fontWeight: "bold",
+                        color: monoText(mode, accentColor),
+                        textAlign: "right",
+                      }}
+                    >
+                      {currency}{" "}
+                      {totalAmount.toLocaleString("en-US", {
+                        minimumFractionDigits: 2,
+                      })}
+                    </Text>
+                  </View>
+                )
               )}
             </View>
           </View>
@@ -2261,6 +2476,124 @@ const CleanInvoiceTemplate = ({
                   </Text>
                   {` as of ${todayStr}`}
                 </Text>
+              </View>
+            );
+          })()}
+
+        {/* Subscription Payment Instructions (snapshotted at invoice creation; suppressed when void/cancelled) */}
+        {type === "SUBSCRIPTION" &&
+          dataAny.isSubscriptionInvoice === true &&
+          !isCancelled &&
+          (() => {
+            const pi = dataAny.paymentInstructions as
+              | {
+                  bank?: Array<{
+                    bankName?: string;
+                    accountName?: string;
+                    accountNumber?: string;
+                    branch?: string | null;
+                    swiftCode?: string | null;
+                  }>;
+                  mobileMoney?: Array<{
+                    provider?: string;
+                    accountName?: string | null;
+                    number?: string;
+                  }>;
+                }
+              | undefined;
+            const bankList = Array.isArray(pi?.bank) ? pi!.bank! : [];
+            const mobileList = Array.isArray(pi?.mobileMoney) ? pi!.mobileMoney! : [];
+            if (bankList.length === 0 && mobileList.length === 0) return null;
+            return (
+              <View
+                wrap={false}
+                style={{
+                  marginTop: 14,
+                  padding: 10,
+                  backgroundColor: monoFill(mode, "#f8fafc"),
+                  borderRadius: 4,
+                  borderWidth: 1,
+                  borderColor: monoLine(mode, "#e2e8f0"),
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 8 * fontScale,
+                    fontWeight: "bold",
+                    color: monoText(mode, "#64748b"),
+                    textTransform: "uppercase",
+                    letterSpacing: 1,
+                    marginBottom: 6,
+                  }}
+                >
+                  Payment Instructions
+                </Text>
+                {bankList.length > 0 && (
+                  <View style={{ marginBottom: mobileList.length > 0 ? 6 : 0 }}>
+                    <Text
+                      style={{
+                        fontSize: 8.5 * fontScale,
+                        fontWeight: "bold",
+                        color: monoText(mode, "#334155"),
+                        marginBottom: 2,
+                      }}
+                    >
+                      Bank Transfer
+                    </Text>
+                    {bankList.map((b, idx) => (
+                      <Text
+                        key={`bank-${idx}`}
+                        style={{
+                          fontSize: 8.5 * fontScale,
+                          color: monoText(mode, "#475569"),
+                          lineHeight: 1.4,
+                        }}
+                      >
+                        {[
+                          b.bankName,
+                          b.accountName ? `Account Name: ${b.accountName}` : null,
+                          b.accountNumber ? `Account #: ${b.accountNumber}` : null,
+                          b.branch ? `Branch: ${b.branch}` : null,
+                          b.swiftCode ? `SWIFT: ${b.swiftCode}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" | ")}
+                      </Text>
+                    ))}
+                  </View>
+                )}
+                {mobileList.length > 0 && (
+                  <View>
+                    <Text
+                      style={{
+                        fontSize: 8.5 * fontScale,
+                        fontWeight: "bold",
+                        color: monoText(mode, "#334155"),
+                        marginBottom: 2,
+                      }}
+                    >
+                      Mobile Money
+                    </Text>
+                    {mobileList.map((m, idx) => (
+                      <Text
+                        key={`mm-${idx}`}
+                        style={{
+                          fontSize: 8.5 * fontScale,
+                          color: monoText(mode, "#475569"),
+                          lineHeight: 1.4,
+                        }}
+                      >
+                        {[
+                          m.provider,
+                          m.accountName ? `Name: ${m.accountName}` : null,
+                          m.number ? `Number: ${m.number}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" | ")}
+                      </Text>
+                    ))}
+                  </View>
+                )}
               </View>
             );
           })()}
