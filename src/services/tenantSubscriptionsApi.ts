@@ -212,6 +212,13 @@ export interface TenantBillingAdminRow {
   granted_at: string;
 }
 
+export interface TenantBillingAdminCandidate {
+  user_id: number;
+  username: string;
+  display_name: string | null;
+  email: string | null;
+}
+
 export interface TenantAuditEventRow {
   id: number;
   company_id: number | null;
@@ -376,6 +383,26 @@ export const tenantSubscriptionsApi = {
   listBillingAdmins() {
     return requestJson<{ billingAdmins: TenantBillingAdminRow[] }>(
       '/api/subscriptions/billing-admins'
+    );
+  },
+
+  listBillingAdminCandidates() {
+    return requestJson<{ candidates: TenantBillingAdminCandidate[] }>(
+      '/api/subscriptions/billing-admins/candidates'
+    );
+  },
+
+  grantBillingAdmin(userId: number) {
+    return requestJson<{ billingAdmin: unknown }>('/api/subscriptions/billing-admins', {
+      method: 'POST',
+      body: JSON.stringify({ userId }),
+    });
+  },
+
+  revokeBillingAdmin(userId: number) {
+    return requestJson<{ billingAdmin: unknown }>(
+      `/api/subscriptions/billing-admins/${encodeURIComponent(String(userId))}`,
+      { method: 'DELETE' }
     );
   },
 

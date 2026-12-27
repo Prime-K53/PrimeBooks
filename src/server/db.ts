@@ -288,19 +288,23 @@ export async function seedDemoWorkspaceIfEmpty(db: ServerDatabase): Promise<void
     );
     const prodId = Number(uProd.rows[0].id);
 
-    // TODO(dev): remove Super Admin demo user after development
-    const uSuperAdmin = await tx.query<{ id: number }>(
-      `INSERT INTO users (username, email, display_name, password_hash, is_active)
-       VALUES ('superadmin', 'superadmin@primepress.zm', 'Dev Super Admin', $1, TRUE)
-       RETURNING id`,
-      [demoPassHash]
-    );
-    const superAdminId = Number(uSuperAdmin.rows[0].id);
-    await tx.query(
-      `INSERT INTO platform_admins (user_id, email, is_active, granted_via, granted_by, notes)
-       VALUES ($1, 'superadmin@primepress.zm', TRUE, 'platform_admin', $2, 'Temporary dev/demo super admin (remove after development)')`,
-      [superAdminId, adminId]
-    );
+    // TODO(dev): remove Super Admin demo user after development.
+    // Opt-in only: an always-on platform admin changes bootstrap and authorization behaviour.
+    let superAdminId: number | null = null;
+    if (process.env.SEED_DEV_SUPERADMIN === 'true') {
+      const uSuperAdmin = await tx.query<{ id: number }>(
+        `INSERT INTO users (username, email, display_name, password_hash, is_active)
+         VALUES ('superadmin', 'superadmin@primepress.zm', 'Dev Super Admin', $1, TRUE)
+         RETURNING id`,
+        [demoPassHash]
+      );
+      superAdminId = Number(uSuperAdmin.rows[0].id);
+      await tx.query(
+        `INSERT INTO platform_admins (user_id, email, is_active, granted_via, granted_by, notes)
+         VALUES ($1, 'superadmin@primepress.zm', TRUE, 'platform_admin', $2, 'Temporary dev/demo super admin (remove after development)')`,
+        [superAdminId, adminId]
+      );
+    }
 
     // Company A: Prime Educational Press Ltd (testing/demo company)
     const compA = await createCompanyInTx(tx, {
@@ -318,9 +322,8 @@ export async function seedDemoWorkspaceIfEmpty(db: ServerDatabase): Promise<void
       [bookkeeperId, 'Bookkeeper'],
       [accountantId, 'Accountant'],
       [prodId, 'ProductionManager'],
-      // TODO(dev): remove Super Admin demo membership after development
-      [superAdminId, 'Administrator'],
     ];
+    if (superAdminId !== null) grantsA.push([superAdminId, 'Administrator']);
     for (const [uid, role] of grantsA) {
       await tx.query(
         `INSERT INTO company_memberships (company_id, user_id, role, is_default, is_active, invited_by)

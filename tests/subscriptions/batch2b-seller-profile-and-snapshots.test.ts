@@ -204,6 +204,29 @@ async function main() {
     assert.equal(initial.data.legacyInvoicesWithoutSnapshotCount, 0);
     console.log('  PASS  2. Migration 0177 leaves platform_seller_profiles empty with zero seeded values');
 
+    // 2b. Hardening: non-object bodies (including arrays) and non-string field values -> 400
+    for (const badBody of [[], 'not-an-object', 123, null, true]) {
+      const r = await admin.put('/api/platform/seller-profile', badBody);
+      assert.equal(r.status, 400, `Non-object body ${JSON.stringify(badBody)} must be rejected with 400`);
+    }
+    for (const badFields of [
+      { legalName: 123 },
+      { address: ['1 Street'] },
+      { phone: { number: '0999' } },
+      { email: true },
+      { website: 42 },
+      { tpin: null },
+    ]) {
+      const r = await admin.put('/api/platform/seller-profile', badFields);
+      assert.equal(r.status, 400, `Non-string field body ${JSON.stringify(badFields)} must be rejected with 400`);
+      assert.equal(r.data.code, 'INVALID_SELLER_PROFILE');
+    }
+    const afterInvalid = await admin.get('/api/platform/seller-profile');
+    assert.equal(afterInvalid.status, 200);
+    assert.equal(afterInvalid.data.profile.legalName, null);
+    assert.equal(afterInvalid.data.profile.updatedBy, null);
+    console.log('  PASS  2b. Seller profile rejects non-object bodies (incl. []) and non-string field values with 400');
+
     // 3. New invoice creation blocked until required seller fields are set
     const blockedHttp = await tenantA.post('/api/subscriptions/invoices', {
       invoiceType: 'renewal',
@@ -429,7 +452,7 @@ async function main() {
     assert.equal(snapPdf.status, 200);
     const snapText = extractPdfText(snapPdf.buffer);
     // Positive control for the absence checks in steps 7 and 8.
-    assert.ok(snapText.includes('Payment Instructions'), 'Heading not found');
+    assert.ok(snapText.includes('PAYMENT INSTRUCTIONS'), 'Heading not found');
     assert.ok(snapText.includes('Original Seller Holdings Ltd'), 'Missing frozen seller legal name');
     assert.ok(snapText.includes('Plot 12, Area 3, Lilongwe'), 'Missing frozen seller address');
     assert.ok(snapText.includes('+265 1 700 100'), 'Missing frozen seller phone');
@@ -458,7 +481,7 @@ async function main() {
     assert.ok(voidText.includes('DO NOT PAY'), 'Void invoice missing DO NOT PAY banner');
     assert.ok(!voidText.includes('000123456789'), 'Void PDF shows bank account');
     assert.ok(!voidText.includes('0999111222'), 'Void PDF shows mobile money');
-    assert.ok(!voidText.includes('Payment Instructions'), 'Void invoice must suppress active Payment Instructions');
+    assert.ok(!voidText.includes('PAYMENT INSTRUCTIONS'), 'Void invoice must suppress active Payment Instructions');
     console.log('  PASS  7. Void invoice suppresses active Payment Instructions while showing VOID banner');
 
     // 8. Legacy invoice count & PDF never pulls live seller profile or live payment instructions
@@ -473,8 +496,87 @@ async function main() {
     assert.ok(legacyText.includes('SUB-LEGACY-0001'));
     assert.ok(!legacyText.includes('MUTATED SELLER NAME CORP'), 'Legacy PDF must NOT pull live seller profile');
     assert.ok(!legacyText.includes('MUTATED BANK'), 'Legacy PDF must NOT pull live bank details');
-    assert.ok(!legacyText.includes('Payment Instructions'), 'Legacy PDF must NOT show live payment instructions');
+    assert.ok(!legacyText.includes('PAYMENT INSTRUCTIONS'), 'Legacy PDF must NOT show live payment instructions');
     console.log('  PASS  8. Legacy invoice count accurate (1) and legacy PDF omits live seller details');
+
+    // 9. Migration 0178: trigger blocks snapshot column mutation once set; status/void still work
+    for (const mutation of [
+      `UPDATE subscription_invoices SET seller_snapshot = '{"legalName":"HACK"}'::jsonb WHERE id = $1`,
+      `UPDATE subscription_invoices SET customer_snapshot = '{"legalName":"HACK"}'::jsonb WHERE id = $1`,
+      `UPDATE subscription_invoices SET payment_instructions_snapshot = '{}'::jsonb WHERE id = $1`,
+      `UPDATE subscription_invoices SET line_description_snapshot = 'HACK' WHERE id = $1`,
+      `UPDATE subscription_invoices SET snapshot_version = 2 WHERE id = $1`,
+      `UPDATE subscription_invoices SET snapshotted_at = NOW() WHERE id = $1`,
+      `UPDATE subscription_invoices SET snapshot_version = NULL, seller_snapshot = NULL WHERE id = $1`,
+    ]) {
+      await assert.rejects(
+        async () => srv.db.withSystemDb(tx => tx.query<any>(mutation, [snapInv.id])),
+        (err: any) => /immutable/i.test(String(err?.message || err))
+      );
+    }
+
+    await srv.db.withSystemDb(tx =>
+      tx.query<any>(`UPDATE subscription_invoices SET status = 'pending_verification' WHERE id = $1`, [snapInv.id])
+    );
+    const afterStatus = await srv.db.withSystemDb(tx =>
+      tx.query<any>(`SELECT status, snapshot_version, seller_snapshot FROM subscription_invoices WHERE id = $1`, [snapInv.id])
+    );
+    assert.equal(afterStatus.rows[0].status, 'pending_verification');
+    assert.equal(Number(afterStatus.rows[0].snapshot_version), 1);
+    assert.equal(afterStatus.rows[0].seller_snapshot.legalName, 'Original Seller Holdings Ltd');
+    await srv.db.withSystemDb(tx =>
+      tx.query<any>(`UPDATE subscription_invoices SET status = 'open' WHERE id = $1`, [snapInv.id])
+    );
+
+    await srv.db.withSystemDb(async tx => {
+      const sub = await getCompanySubscription(tx, tenantAId);
+      const silver = await getPlanBySlug(tx, 'silver');
+      const inv = await createSubscriptionInvoice(tx, {
+        companyId: tenantAId,
+        subscriptionId: sub!.id,
+        invoiceType: 'renewal',
+        planId: silver!.id,
+        billingCycle: 'monthly',
+        subtotal: '45000.00',
+        createdBy: adminUserId,
+        actorScope: 'platform_admin',
+      });
+      await voidPlatformInvoice(tx, {
+        invoiceId: inv.id,
+        reason: 'Hardening test void',
+        actor: { userId: adminUserId, username: 'admin' },
+      });
+      const row = await tx.query<any>(
+        `SELECT status, snapshot_version, line_description_snapshot FROM subscription_invoices WHERE id = $1`,
+        [inv.id]
+      );
+      assert.equal(row.rows[0].status, 'void');
+      assert.equal(Number(row.rows[0].snapshot_version), 1);
+      assert.match(String(row.rows[0].line_description_snapshot), /Subscription renewal/i);
+    });
+
+    // Legacy rows with all snapshot columns NULL may be snapshotted once, then are frozen
+    await srv.db.withSystemDb(tx =>
+      tx.query<any>(
+        `UPDATE subscription_invoices
+            SET seller_snapshot = '{"legalName":"Backfilled"}'::jsonb,
+                snapshot_version = 1,
+                snapshotted_at = NOW()
+          WHERE id = $1`,
+        [legacyInv.id]
+      )
+    );
+    await assert.rejects(
+      async () =>
+        srv.db.withSystemDb(tx =>
+          tx.query(
+            `UPDATE subscription_invoices SET seller_snapshot = '{"legalName":"Changed"}'::jsonb WHERE id = $1`,
+            [legacyInv.id]
+          )
+        ),
+      (err: any) => /immutable/i.test(String(err?.message || err))
+    );
+    console.log('  PASS  9. Migration 0178 trigger blocks snapshot mutation; status change, voiding & one-time legacy snapshot work');
 
     console.log('ALL BATCH 2B SELLER PROFILE & SNAPSHOT TESTS PASSED.');
   } finally {

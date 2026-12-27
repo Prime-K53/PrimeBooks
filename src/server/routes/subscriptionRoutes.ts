@@ -1035,6 +1035,43 @@ export function createSubscriptionRoutes(db: ServerDatabase): Router {
     }
   );
 
+  // Members the owner can still delegate to (active, not owner, not already a billing admin)
+  router.get(
+    '/subscriptions/billing-admins/candidates',
+    requireAuth,
+    rejectCrossCompanyParams,
+    requireBillingAuthority({ ownerOnly: true }),
+    async (req: Request, res: Response) => {
+      try {
+        const auth = req.auth!;
+        const candidates = await db.withCompanyDb(auth.companyId, async tx => {
+          const r = await tx.query<any>(
+            `SELECT u.id AS user_id, u.username, u.display_name, u.email
+               FROM company_memberships cm
+               JOIN users u ON u.id = cm.user_id
+              WHERE cm.company_id = $1
+                AND cm.is_active = TRUE
+                AND cm.revoked_at IS NULL
+                AND (cm.expires_on IS NULL OR cm.expires_on >= CURRENT_DATE)
+                AND u.is_active = TRUE
+                AND u.id <> $2
+                AND NOT EXISTS (
+                  SELECT 1 FROM company_billing_admins cba
+                   WHERE cba.company_id = cm.company_id AND cba.user_id = cm.user_id
+                     AND cba.is_active = TRUE AND cba.revoked_at IS NULL
+                )
+              ORDER BY u.username ASC`,
+            [auth.companyId, auth.userId]
+          );
+          return r.rows;
+        });
+        return res.json({ candidates });
+      } catch (err) {
+        return handleErr(res, err);
+      }
+    }
+  );
+
   router.post(
     '/subscriptions/billing-admins',
     requireAuth,

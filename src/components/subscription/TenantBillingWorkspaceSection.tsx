@@ -43,6 +43,7 @@ import {
   parseMoneyCentsSafe,
   validateEvidenceFile,
 } from './tenantSubscriptionHelpers';
+import { BillingAdminsPanel } from './BillingAdminsPanel';
 
 export interface TenantBillingAlertSummary {
   openCount: number;
@@ -696,44 +697,11 @@ export const TenantBillingWorkspaceSection: React.FC<TenantBillingWorkspaceSecti
 
       {/* Delegated Billing Admins & Tenant Audit Trail */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        <Panel
-          title="Authorized billing administrators"
-          description="Read-only snapshot of active billing administrator grants for this company."
-          bodyClassName="p-0"
-        >
-          {billingAdmins.length === 0 ? (
-            <div className="px-4 py-6 text-center text-caption text-slate-500">
-              No delegated billing administrators recorded. The Business Owner holds billing authority.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="data-table data-table-compact w-full">
-                <thead>
-                  <tr>
-                    <th className="text-left">User</th>
-                    <th className="text-left">Email</th>
-                    <th className="text-left">Granted</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {billingAdmins.map(ba => (
-                    <tr key={ba.id}>
-                      <td className="text-xs font-medium text-slate-900 dark:text-slate-100">
-                        {ba.display_name || ba.username}
-                      </td>
-                      <td className="text-2xs text-slate-600 dark:text-slate-400">
-                        {ba.email || '—'}
-                      </td>
-                      <td className="font-mono text-2xs tabular-nums">
-                        {formatShortDate(ba.granted_at)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Panel>
+        <BillingAdminsPanel
+          admins={billingAdmins}
+          canDelegate={current.authority.canCancelOrDelegate}
+          onChanged={loadBilling}
+        />
 
         <Panel
           title="Recent subscription activity"
