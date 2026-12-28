@@ -58,3 +58,84 @@ html.dark { background: var(--color-canvas); }
   .btn, .app-input, .data-table tbody tr { transition: none; }
   .btn:active:not(:disabled) { transform: none; }
 }
+
+/* Input icons: .app-input is unlayered, so its padding was overriding the
+   Tailwind pl-*/pr-* utilities and text ran under the search icon. */
+.app-input.pl-7 { padding-left: 1.75rem; }
+.app-input.pl-8 { padding-left: 2rem; }
+.app-input.pl-9 { padding-left: 2.25rem; }
+.app-input.pl-10 { padding-left: 2.5rem; }
+.app-input.pr-3 { padding-right: .75rem; }
+.app-input.pr-4 { padding-right: 1rem; }
+.app-input.pr-7 { padding-right: 1.75rem; }
+
+/* Contrast: keep small text and button labels at 4.5:1 or better. */
+.dark .btn-primary, .dark .btn.btn-primary { background: var(--color-brand-600); border-color: var(--color-brand-500); }
+.dark .btn-primary:hover:not(:disabled) { background: var(--color-brand-700); }
+.dark { --color-success: #4ade80; --color-danger: #f87171; }
+.dark .btn.btn-danger, .dark .btn.btn-danger:hover:not(:disabled) { background: #b91c1c; border-color: #b91c1c; }
+.mobile-bottom-nav-badge.is-warning { background: #b45309; }
+.mobile-nav-count.is-warning { color: #92400e; }
+.dark .mobile-nav-count.is-warning { color: #fcd34d; }
+.dark .hdr-bell-badge { background: #b91c1c; }
+.data-table th { color: var(--color-fg-muted); }
+
+/* Motion: short, and only to show what opened or arrived. */
+@keyframes modernReveal {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes modernRowIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .nav-hub-modules, .mobile-nav-subitem { animation: modernReveal .18s cubic-bezier(.16, 1, .3, 1) both; }
+  .data-table tbody tr { animation: modernRowIn .2s ease-out both; }
+  .data-table tbody tr:nth-child(2) { animation-delay: 20ms; }
+  .data-table tbody tr:nth-child(3) { animation-delay: 40ms; }
+  .data-table tbody tr:nth-child(4) { animation-delay: 60ms; }
+  .data-table tbody tr:nth-child(5) { animation-delay: 80ms; }
+  .nav-item svg { transition: transform .15s ease-out; }
+  .nav-item:hover svg { transform: translateX(1px); }
+}
+
+/* Phones: give the first records more of the screen. */
+@media (max-width: 639px) {
+  .page-subtitle { display: none; }
+}
+
+/* Dashboard: cash leads, supporting figures stay compact. */
+.dashboard-money { align-content: start; }
+.dashboard-money > :last-child { grid-column: 1 / -1; order: -1; }
+.dashboard-money .kpi-card { min-height: 0; }
+.dashboard-money > :last-child .kpi-card,
+.dashboard-money > :last-child.kpi-card {
+  background: #0b3e39; border-color: #0b3e39; color: #fff;
+}
+.dashboard-money > :last-child :where(div, span, p, svg) { color: #fff; }
+.dashboard-money > :last-child [class*="icon"] { background: rgba(255,255,255,.12); }
+.dashboard-money > :last-child .kpi-trend-pill { background: rgba(255,255,255,.14); }
+
+.dashboard-attention { padding: 16px 20px; }
+.dashboard-attention h2 { margin: 0 0 4px; font-size: 16px; color: var(--color-fg-heading); }
+.dashboard-attention ul { list-style: none; margin: 0; padding: 0; }
+.dashboard-attention li {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+  padding: 10px 0; border-top: 1px solid var(--color-border, #e0e7e5);
+}
+.dashboard-attention li:first-child { border-top: 0; }
+.dashboard-attention-tag { min-width: 56px; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 700; text-align: center; }
+.dashboard-attention-tag.is-critical { background: #fdecec; color: #991b1b; }
+.dashboard-attention-tag.is-warning { background: #fdf1dc; color: #92400e; }
+.dashboard-attention-tag.is-info { background: #e6f1ef; color: #0f544c; }
+.dashboard-attention-text { flex: 1; min-width: 180px; display: flex; flex-direction: column; }
+.dashboard-attention-text span { font-size: 13px; color: var(--color-fg-muted); }
+.dashboard-attention-amount { font-weight: 700; font-variant-numeric: tabular-nums; }
+.dashboard-money > :nth-child(3) { grid-column: 1 / -1; }
+.dashboard-money > :not(:last-child) .kpi-card,
+.dashboard-money > .kpi-card:not(:last-child) { background: var(--color-surface, #fff); background-image: none; }
+.dark .dashboard-money > :not(:last-child) .kpi-card,
+.dark .dashboard-money > .kpi-card:not(:last-child) { background: var(--color-surface); }
+.dashboard-money > :last-child :where([class*="kpi"]) :has(> svg) { background: rgba(255,255,255,.14); }
+.dashboard-money > :last-child .kpi-meta-row span { color: #c3d6d2; opacity: 1; }

@@ -2,6 +2,7 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
@@ -12,6 +13,24 @@ export default defineConfig(() => {
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
+      // Writes .br and .gz copies of text assets; the server picks them up.
+      {
+        name: 'precompress-assets',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) return;
+          const dir = path.resolve(import.meta.dirname, 'dist/assets');
+          if (!fs.existsSync(dir)) return;
+          for (const name of fs.readdirSync(dir)) {
+            if (!/\.(js|css|svg|json)$/.test(name)) continue;
+            const file = path.join(dir, name);
+            const data = fs.readFileSync(file);
+            if (data.length < 1024) continue;
+            fs.writeFileSync(`${file}.br`, zlib.brotliCompressSync(data));
+            fs.writeFileSync(`${file}.gz`, zlib.gzipSync(data, {level: 9}));
+          }
+        },
+      },
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -52,14 +71,6 @@ export default defineConfig(() => {
       rolldownOptions: {
         output: {
           manualChunks(id: string) {
-            if (
-              id.includes('node_modules/@react-pdf') ||
-              id.includes('node_modules/pdfkit') ||
-              id.includes('node_modules/fontkit') ||
-              id.includes('node_modules/yoga-layout')
-            ) {
-              return 'pdf-vendor';
-            }
             if (id.includes('node_modules/@supabase')) {
               return 'supabase-vendor';
             }

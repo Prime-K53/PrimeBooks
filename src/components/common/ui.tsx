@@ -830,6 +830,8 @@ export const StatCard: React.FC<{
   tone?: 'neutral' | 'blue' | 'emerald' | 'amber' | 'rose';
   loading?: boolean;
   trend?: { direction: 'up' | 'down' | 'neutral'; value: string };
+  /** For figures where a rise is bad news, such as money owed. */
+  trendInverted?: boolean;
   sparkData?: number[];
   progressPct?: number;
   footer?: React.ReactNode;
@@ -845,10 +847,10 @@ export const StatCard: React.FC<{
   variant?: 'rounding' | 'glass';
   /** Optional sequential entrance index for staggered KPI grid reveals. */
   animationIndex?: number;
-}> = ({ label, value, hint, icon, tone = 'neutral', loading, trend, sparkData, progressPct, footer, onClick, ariaValueLabel, variant = 'rounding', animationIndex = 0 }) => {
+}> = ({ label, value, hint, icon, tone = 'neutral', loading, trend, sparkData, progressPct, footer, onClick, ariaValueLabel, variant = 'rounding', animationIndex = 0, trendInverted = false }) => {
   const trendClass =
     trend && trend.direction !== 'neutral'
-      ? trend.direction === 'up'
+      ? (trend.direction === 'up') !== trendInverted
         ? 'kpi-trend-pill is-up'
         : 'kpi-trend-pill is-down'
       : 'kpi-trend-pill is-neutral';

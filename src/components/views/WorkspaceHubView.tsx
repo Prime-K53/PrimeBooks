@@ -91,9 +91,8 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({ hubId }) => 
           </nav>
 
           <div className="hub-title-block">
-            <div className="hub-accent-stripe" aria-hidden="true" />
             <h1 ref={headingRef} tabIndex={-1} className="hub-title focus:outline-none">
-              {hub.title} <span className="hub-title-command">Command</span>
+              {hub.title}
             </h1>
             <p className="hub-description">{hub.description}</p>
           </div>
@@ -143,9 +142,8 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({ hubId }) => 
         </nav>
 
         <div className="hub-title-block">
-          <div className="hub-accent-stripe" aria-hidden="true" />
           <h1 ref={headingRef} tabIndex={-1} className="hub-title focus:outline-none">
-            {hub.title} <span className="hub-title-command">Command</span>
+            {hub.title}
           </h1>
           <p className="hub-description">{hub.description}</p>
 
@@ -247,12 +245,6 @@ export const WorkspaceHubView: React.FC<WorkspaceHubViewProps> = ({ hubId }) => 
           })}
         </div>
       </section>
-
-      <footer className="hub-footer" aria-hidden="true">
-        <span className="hub-footer-rule" />
-        <span className="hub-footer-label">Operational Neural Link</span>
-        <span className="hub-footer-rule" />
-      </footer>
     </div>
   );
 };

@@ -642,14 +642,6 @@ describe('DashboardView (desktop)', () => {
     );
     expect(priorPeriodRequest?.[0].endDate).toMatch(/^2025-/);
     expect(priorPeriodRequest?.[0].endDate).not.toBe('2025-12-31');
-    expect(screen.getByRole('navigation', { name: 'Dashboard sections' })).toBeInTheDocument();
-    const documentsSection = document.getElementById('dashboard-documents');
-    const scrollIntoView = vi.fn();
-    if (documentsSection) {
-      Object.defineProperty(documentsSection, 'scrollIntoView', { value: scrollIntoView, configurable: true });
-    }
-    fireEvent.click(screen.getByRole('button', { name: 'Recent documents' }));
-    expect(scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
   });
 
   it('routes mobile alert banners to the module that resolves their first alert', async () => {

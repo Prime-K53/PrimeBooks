@@ -587,7 +587,7 @@ function CustomerPaymentsInner({
           <span className="section-title min-w-0 truncate whitespace-nowrap">Customer Payments &amp; Allocations</span>
           <div className="flex min-w-0 flex-nowrap items-center gap-2">
             <div className="relative w-64 min-w-44">
-              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" strokeWidth={1.75} aria-hidden="true" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" strokeWidth={1.75} aria-hidden="true" />
               <input
                 type="text"
                 value={paymentSearch}
@@ -3083,7 +3083,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ lockedTab, title, su
         />
       )}
       <div className="relative w-64 min-w-44">
-        <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" strokeWidth={1.75} aria-hidden="true" />
+        <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" strokeWidth={1.75} aria-hidden="true" />
         <input
           type="text"
           value={searchQuery}
@@ -3559,7 +3559,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ lockedTab, title, su
                   <span className="section-title min-w-0 truncate whitespace-nowrap">Customer Credit Memos</span>
                   <div className="flex min-w-0 flex-nowrap items-center gap-2">
                     <div className="relative w-64 min-w-44">
-                      <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" strokeWidth={1.75} aria-hidden="true" />
+                      <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" strokeWidth={1.75} aria-hidden="true" />
                       <input
                         type="text"
                         value={creditMemoSearch}
@@ -3931,7 +3931,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ lockedTab, title, su
                   </span>
                   <div className="flex min-w-0 flex-wrap min-[900px]:flex-nowrap items-center gap-2">
                     <div className="relative w-64 min-w-44">
-                      <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" strokeWidth={1.75} aria-hidden="true" />
+                      <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" strokeWidth={1.75} aria-hidden="true" />
                       <input
                         type="text"
                         value={recurringSearch}

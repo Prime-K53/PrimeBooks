@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { DashboardAttention } from './DashboardAttention';
 import { useAccounting } from '../../context/AccountingContext';
 import { useAuth } from '../../context/AuthContext';
 import { useEntitlements } from '../../context/EntitlementsContext';
@@ -78,13 +79,6 @@ function shiftIsoDateByDays(value: string, days: number): string {
   const date = new Date(`${value}T00:00:00.000Z`);
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);
-}
-
-function scrollToDashboardSection(id: string): void {
-  const section = document.getElementById(id);
-  if (!section) return;
-  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-  section.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
 }
 
 export const DashboardView: React.FC = () => {
@@ -460,6 +454,12 @@ export const DashboardView: React.FC = () => {
   const expensesComparison = previousFinancialYear && previousKpis
     ? compareMetric(totalExpenses, Number(previousKpis.ytdExpenses || 0), comparisonPeriodLabel)
     : undefined;
+  const receivablesComparison = previousFinancialYear && previousKpis
+    ? compareMetric(totalAr, Number(previousKpis.totalArOutstanding || 0), comparisonPeriodLabel)
+    : undefined;
+  const cashComparison = previousFinancialYear && previousKpis
+    ? compareMetric(totalCash, Number(previousKpis.totalBankCash || 0), comparisonPeriodLabel)
+    : undefined;
   const comparisonHint = (comparison: ReturnType<typeof compareMetric>) =>
     comparison
       ? `${comparison.direction === 'up' ? '↑ ' : comparison.direction === 'down' ? '↓ ' : ''}${comparison.value}`
@@ -569,7 +569,7 @@ export const DashboardView: React.FC = () => {
         loading={tileLoading}
         label={label}
         value={
-          <AnimatedCounter
+          <AnimatedCounter animateOnMount={false}
             value={value}
             delayMs={index * 70}
             formatter={v => formatCompactMoney(v, currency)}
@@ -704,7 +704,7 @@ export const DashboardView: React.FC = () => {
                   <MetricTile
                     label={stage.label}
                     value={
-                      <AnimatedCounter
+                      <AnimatedCounter animateOnMount={false}
                         value={stage.count}
                         delayMs={stageIndex * 70}
                         formatter={v => Math.round(v).toString()}
@@ -855,27 +855,6 @@ export const DashboardView: React.FC = () => {
         </div>
       </div>
 
-      <nav className="dashboard-section-nav" aria-label="Dashboard sections">
-        <button type="button" className="dashboard-section-link" onClick={() => scrollToDashboardSection('dashboard-performance')}>
-          Performance
-        </button>
-        {pipeline && (
-          <button type="button" className="dashboard-section-link" onClick={() => scrollToDashboardSection('dashboard-pipeline')}>
-            Printing pipeline
-          </button>
-        )}
-        <button type="button" className="dashboard-section-link" onClick={() => scrollToDashboardSection('dashboard-documents')}>
-          Recent documents
-        </button>
-        {!isPhone && (
-          <button type="button" className="dashboard-section-link" onClick={() => scrollToDashboardSection('dashboard-balances')}>
-            Receivables &amp; payables
-          </button>
-        )}
-        <button type="button" className="dashboard-section-link" onClick={() => scrollToDashboardSection('dashboard-bank-activity')}>
-          Bank activity
-        </button>
-      </nav>
 
       {/* Active Financial Year Context Banner */}
       {activeFinancialYear && !activeFinancialYear.isCurrent && (
@@ -1008,9 +987,17 @@ export const DashboardView: React.FC = () => {
         mobileDashboard
       ) : (
       <>
-      {/* PrimeERP Signature Hero Row: 2x2 KPI Grid + Trend Chart */}
+      <DashboardAttention
+        alerts={alerts?.alerts ?? []}
+        currency={currency}
+        onOpen={key =>
+          setCurrentView(/stock|inventory/i.test(key) ? 'inventory' : /payable|bill/i.test(key) ? 'bills' : 'invoices')
+        }
+      />
+
+      {/* Money first: cash leads, the other figures sit compactly beside the trend. */}
       <div id="dashboard-performance" className="dashboard-grid dashboard-grid-hero dashboard-section-anchor">
-        <div className="grid grid-cols-1 min-[600px]:grid-cols-2 gap-3 min-[600px]:gap-4">
+        <div className="dashboard-money grid grid-cols-1 min-[600px]:grid-cols-2 gap-3">
           <StatCard
             variant="glass"
             animationIndex={0}
@@ -1021,7 +1008,7 @@ export const DashboardView: React.FC = () => {
             loading={loading && !overview}
             value={
               <span title={formatCurrency(totalIncome, currency)}>
-                <AnimatedCounter
+                <AnimatedCounter animateOnMount={false}
                   value={totalIncome}
                   formatter={v => formatCompactMoney(v, currency)}
                 />
@@ -1037,19 +1024,25 @@ export const DashboardView: React.FC = () => {
             }
             trend={revenueComparison}
             footer={
+              <>
+              <div className="kpi-meta-row">
+                <span>Operating expenses{expensesComparison ? ` · ${comparisonHint(expensesComparison)}` : ''}</span>
+                <span className="font-mono font-bold tabular-nums">{formatCompactMoney(totalExpenses, currency)}</span>
+              </div>
               <div className="kpi-meta-row">
                 <span>Gross Profit{totalIncome > 0 ? ` (${((grossProfit / totalIncome) * 100).toFixed(1)}% margin)` : ''}</span>
                 <span
                   title={formatCurrency(grossProfit, currency)}
                   className="font-mono font-bold tabular-nums text-slate-800 dark:text-slate-100"
                 >
-                  <AnimatedCounter
+                  <AnimatedCounter animateOnMount={false}
                     value={grossProfit}
                     delayMs={90}
                     formatter={v => formatCompactMoney(v, currency)}
                   />
                 </span>
               </div>
+              </>
             }
           />
 
@@ -1063,7 +1056,7 @@ export const DashboardView: React.FC = () => {
             loading={loading && !overview}
             value={
               <span title={formatCurrency(unpaidInvoicesTotal, currency)}>
-                <AnimatedCounter
+                <AnimatedCounter animateOnMount={false}
                   value={unpaidInvoicesTotal}
                   delayMs={70}
                   formatter={v => formatCompactMoney(v, currency)}
@@ -1072,6 +1065,8 @@ export const DashboardView: React.FC = () => {
             }
             onClick={canReadInvoices ? () => setCurrentView('invoices') : undefined}
             hint={unpaidInvoicesHint}
+            trend={receivablesComparison}
+            trendInverted
             footer={
               <div className="kpi-meta-row">
                 {latestUnpaidInvoice ? (
@@ -1086,7 +1081,7 @@ export const DashboardView: React.FC = () => {
                       title={formatCurrency(latestUnpaidInvoice.balanceDue, currency)}
                       className="shrink-0 font-mono font-bold tabular-nums text-slate-800 dark:text-slate-100"
                     >
-                      <AnimatedCounter
+                      <AnimatedCounter animateOnMount={false}
                         value={latestUnpaidInvoice.balanceDue}
                         delayMs={150}
                         formatter={v => formatCompactMoney(v, currency)}
@@ -1100,7 +1095,7 @@ export const DashboardView: React.FC = () => {
                       title={formatCurrency(overdueInvoicesTotal ?? totalAr, currency)}
                       className="font-mono font-bold tabular-nums text-slate-800 dark:text-slate-100"
                     >
-                      <AnimatedCounter
+                      <AnimatedCounter animateOnMount={false}
                         value={overdueInvoicesTotal ?? totalAr}
                         delayMs={150}
                         formatter={v => formatCompactMoney(v, currency)}
@@ -1147,7 +1142,7 @@ export const DashboardView: React.FC = () => {
               >
                 <div>
                   <div className="kpi-card-value">
-                    <AnimatedCounter
+                    <AnimatedCounter animateOnMount={false}
                       value={inForceContractsCount}
                       delayMs={140}
                       formatter={v => Math.round(v).toString()}
@@ -1211,7 +1206,7 @@ export const DashboardView: React.FC = () => {
                   title={formatCurrency(activePrepaidBalance, currency)}
                   className="rounded-full bg-amber-100/90 px-2.5 py-0.5 font-mono text-[12px] font-bold tabular-nums text-amber-800 dark:bg-amber-500/20 dark:text-amber-200"
                 >
-                  <AnimatedCounter
+                  <AnimatedCounter animateOnMount={false}
                     value={activePrepaidBalance}
                     delayMs={210}
                     formatter={v => formatCompactMoney(v, currency)}
@@ -1225,13 +1220,14 @@ export const DashboardView: React.FC = () => {
             variant="glass"
             animationIndex={3}
             label="Liquid Business Funds"
+            trend={cashComparison}
             ariaValueLabel={formatCurrency(totalCash, currency)}
             tone="neutral"
             icon={<Landmark className="w-4 h-4" />}
             loading={loading && !overview}
             value={
               <span title={formatCurrency(totalCash, currency)}>
-                <AnimatedCounter
+                <AnimatedCounter animateOnMount={false}
                   value={totalCash}
                   delayMs={210}
                   formatter={v => formatCompactMoney(v, currency)}
@@ -1262,7 +1258,7 @@ export const DashboardView: React.FC = () => {
                   title={formatCurrency(creditCardDebt, currency)}
                   className="font-mono font-bold tabular-nums text-slate-800 dark:text-slate-100"
                 >
-                  <AnimatedCounter
+                  <AnimatedCounter animateOnMount={false}
                     value={creditCardDebt}
                     delayMs={270}
                     formatter={v => formatCompactMoney(v, currency)}
@@ -1326,7 +1322,7 @@ export const DashboardView: React.FC = () => {
                   <MetricTile
                     label={stage.label}
                     value={
-                      <AnimatedCounter
+                      <AnimatedCounter animateOnMount={false}
                         value={stage.count}
                         delayMs={stageIndex * 70}
                         formatter={v => Math.round(v).toString()}
@@ -1585,7 +1581,7 @@ export const DashboardView: React.FC = () => {
                   Open Receivables (A/R)
                 </span>
                 <span className="breakdown-tile-value text-brand-700 dark:text-brand-300">
-                  <AnimatedCounter value={totalAr} formatter={v => formatCurrency(v, currency)} />
+                  <AnimatedCounter animateOnMount={false} value={totalAr} formatter={v => formatCurrency(v, currency)} />
                 </span>
                 <div className="mt-1 kpi-progress-track" aria-hidden="true">
                   <AnimatedHorizontalBar
@@ -1601,7 +1597,7 @@ export const DashboardView: React.FC = () => {
                   Open Payables (A/P)
                 </span>
                 <span className="breakdown-tile-value text-amber-700 dark:text-amber-300">
-                  <AnimatedCounter value={totalAp} delayMs={80} formatter={v => formatCurrency(v, currency)} />
+                  <AnimatedCounter animateOnMount={false} value={totalAp} delayMs={80} formatter={v => formatCurrency(v, currency)} />
                 </span>
                 <div className="mt-1 kpi-progress-track" aria-hidden="true">
                   <AnimatedHorizontalBar
@@ -1619,7 +1615,7 @@ export const DashboardView: React.FC = () => {
                 <span>Net AR − AP Working Capital Delta</span>
               </div>
               <span className="font-mono text-sm font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                <AnimatedCounter
+                <AnimatedCounter animateOnMount={false}
                   value={totalAr - totalAp}
                   delayMs={140}
                   formatter={v => formatCurrency(v, currency, { showSign: true })}

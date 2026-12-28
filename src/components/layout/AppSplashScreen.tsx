@@ -30,12 +30,12 @@ export interface AppSplashScreenProps {
 /**
  * Total on-screen time, exit transition included. Deliberately brief: the app
  * mounts and loads behind the splash, so a long theatrical hold only delays
- * the login screen / workspace. 3.8s gives the full Prime Books reveal time
- * to unfold and settle cleanly before exiting.
+ * the login screen / workspace. 1.2s shows the brand without
+ * making people wait for it.
  */
-export const APP_SPLASH_TOTAL_MS = 3800;
+export const APP_SPLASH_TOTAL_MS = 1200;
 /** Exit transition length before unmount. */
-export const APP_SPLASH_EXIT_MS = 600;
+export const APP_SPLASH_EXIT_MS = 300;
 /** Visible hold before the exit transition starts. */
 export const APP_SPLASH_HOLD_MS = APP_SPLASH_TOTAL_MS - APP_SPLASH_EXIT_MS;
 /** Shortened timings for users who prefer reduced motion (800ms total). */

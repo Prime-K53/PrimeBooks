@@ -436,7 +436,7 @@
 
 .kpi-trend-pill.is-up {
   background: #f0fdf4;
-  color: #16a34a;
+  color: var(--color-success);
 }
 
 .dark .kpi-trend-pill.is-up {

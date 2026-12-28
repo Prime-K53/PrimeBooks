@@ -194,6 +194,15 @@ const AuthenticatedWorkspace: React.FC = () => {
     }
   }, [authLoading, authenticated]);
 
+  // Fetch the workspace code while the person is typing their password.
+  useEffect(() => {
+    if (authLoading || authenticated) return;
+    const timer = window.setTimeout(() => {
+      void import('./components/layout/AuthenticatedShell').catch(() => {});
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [authLoading, authenticated]);
+
   // Failsafe: never trap the workspace behind the splash.
   useEffect(() => {
     if (!authenticated || dashboardReady) return;

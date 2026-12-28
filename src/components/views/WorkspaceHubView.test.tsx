@@ -43,12 +43,12 @@ describe('WorkspaceHubView', () => {
     const launcherStage = container.querySelector('.hub-launcher-stage');
     expect(header).not.toBeNull();
     expect(launcherStage).not.toBeNull();
-    expect(header?.contains(screen.getByRole('heading', { name: 'Sales Command' }))).toBe(true);
+    expect(header?.contains(screen.getByRole('heading', { name: 'Sales' }))).toBe(true);
     expect(header?.contains(screen.getByText(/Create quotes, track orders, and manage customer invoicing/))).toBe(true);
 
     expect(screen.getByRole('button', { name: 'Home' })).toBeInTheDocument();
     expect(
-      screen.getByRole('heading', { name: 'Sales Command' })
+      screen.getByRole('heading', { name: 'Sales' })
     ).toBeInTheDocument();
     expect(screen.getByLabelText('Hub activity summary')).toHaveTextContent(
       'Invoices & A/R: 1 overdue'
@@ -82,7 +82,7 @@ describe('WorkspaceHubView', () => {
   it('renders Customers hub with Customer Center, Vendor Center, and Customer Statements', () => {
     render(<WorkspaceHubView hubId="hub-customers" />);
 
-    expect(screen.getByRole('heading', { name: 'Customers Command' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Customers' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /^Customer Center/ }));
     expect(accountingState.setCurrentView).toHaveBeenCalledWith('customers', undefined);
@@ -98,7 +98,7 @@ describe('WorkspaceHubView', () => {
     authPermissions = ['smart_ops:read'];
     render(<WorkspaceHubView hubId="hub-operations" />);
 
-    expect(screen.getByRole('heading', { name: 'Operations Command' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Operations' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Smart Operations/ })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /^Marketing Messages/ }));

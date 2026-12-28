@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { serveBuiltAssets } from './staticAssets.ts';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -109,6 +110,7 @@ async function startServer() {
       app.use(vite.middlewares);
     } else {
       const distDir = path.resolve(process.cwd(), 'dist');
+      app.use('/assets', serveBuiltAssets(distDir));
       app.use(express.static(distDir));
       app.get('*', (_req, res) => {
         const indexFile = path.join(distDir, 'index.html');

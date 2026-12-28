@@ -185,8 +185,8 @@ export const AuthPortal: React.FC = () => {
                 Multi-Company Bookkeeping &amp; Print Production Control
               </h1>
               <p className="text-sm leading-relaxed text-brand-100">
-                Sign in with your company credentials. Server-side PostgreSQL Row-Level Security keeps
-                each printing house and accounting ledger strictly isolated.
+                Sign in with your company account. Each company’s books and print jobs are kept
+                separate from every other company’s.
               </p>
             </div>
 
